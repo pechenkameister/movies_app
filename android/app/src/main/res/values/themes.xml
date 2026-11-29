@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="screen">#101820</color>
+    <color name="surface">#192631</color>
+    <color name="foreground">#F2F5F1</color>
+    <color name="muted">#B7C5C9</color>
+    <color name="accent">#A4D7FA</color>
+    <color name="on_accent">#132334</color>
+
+    <style name="Theme.FamilyMovies" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/screen</item>
+        <item name="android:statusBarColor">@color/screen</item>
+        <item name="android:navigationBarColor">@color/screen</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

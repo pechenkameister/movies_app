@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Фильмы семьи Печеневых</string>
+    <string name="offline_heading">Нет связи с роутером</string>
+    <string name="offline_text">Подключитесь к домашнему Wi‑Fi Netcraze и попробуйте снова.</string>
+    <string name="retry">Повторить</string>
+    <string name="permission_heading">Нужен доступ к домашней сети</string>
+    <string name="permission_text">Разрешите приложению подключаться к домашнему роутеру с фильмами.</string>
+    <string name="allow_network">Разрешить доступ</string>
+    <string name="open_settings">Открыть настройки</string>
+    <string name="open_link_failed">На телефоне нет приложения для открытия ссылки.</string>
+</resources>
