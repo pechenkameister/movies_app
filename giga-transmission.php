@@ -4,13 +4,19 @@ declare(strict_types=1);
 const GIGA_FAMILY_URL = '/giga-family.php';
 const GIGA_ICON = '/giga-family-icon.png';
 define('GIGA_URL', defined('GIGA_FAMILY_ENTRY') ? GIGA_FAMILY_URL : '/rutorrent/giga-transmission.php');
+require_once __DIR__ . '/giga-rutracker.php';
+require_once __DIR__ . '/giga-nnm-posters.php';
+require_once __DIR__ . '/giga-catalog.php';
 const LF_HOME = 'https://www.lostfilm.tv';
+const NNM_HOME = 'https://nnmclub.to';
+const NNM_POSTER_ORIGIN = 'https://nnmstatic.win';
 const GIGA_DOWNLOADS = '/opt/Incoming';
 const GIGA_MOVIES = '/opt/Movies/download';
 const LF_BYTE_LIMIT = 2097152;
 const GIGA_STATE = '/tmp/giga-transmission-sessions';
 const GIGA_SESSION_TTL = 30 * 86400;
 const GIGA_MEDIA_USERS = '/opt/etc/lighttpd/rutorrent_passwd';
+const GIGA_CATALOG_CONFIG = '/opt/etc/giga-catalog.json';
 const TR_RPC_URL = 'http://127.0.0.1:8090/transmission/rpc';
 
 final class LostFilmLoginRequired extends RuntimeException {}
@@ -67,10 +73,10 @@ function startGigaSession(string $id, bool $refreshCookie = true): void
     if ($refreshCookie) {
         gigaCookie(gigaSessionCookie(), $id, time() + GIGA_SESSION_TTL);
     }
-    $gigaSession = json_decode(stream_get_contents($file, 131072) ?: '{}', true) ?: [];
+    $gigaSession = json_decode(stream_get_contents($file, 1048576) ?: '{}', true) ?: [];
     $gigaSession['csrf'] ??= bin2hex(random_bytes(24));
     register_shutdown_function(static function () use ($file, &$gigaSession): void {
-        $encoded = json_encode($gigaSession, JSON_INVALID_UTF8_SUBSTITUTE);
+        $encoded = json_encode($gigaSession, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($encoded !== false) {
             rewind($file);
             if (ftruncate($file, 0)) {
@@ -457,7 +463,191 @@ function lfTorrent(string $url): string
     return $torrent;
 }
 
-function readTorrentValue(string $bytes, int &$offset, int &$budget, int $depth = 0): mixed
+function nnmRequest(string $url, bool $download = false): string
+{
+    $handle = curl_init($url);
+    $body = $location = '';
+    curl_setopt_array($handle, [
+        CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT => 12,
+        CURLOPT_ENCODING => '',
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_USERAGENT => 'Giga Films',
+        CURLOPT_HEADERFUNCTION => static function ($handle, string $line) use (&$location): int {
+            if (strncasecmp($line, 'Location:', 9) === 0) {
+                $location = trim(substr($line, 9));
+            }
+            return strlen($line);
+        },
+        CURLOPT_WRITEFUNCTION => static function ($handle, string $piece) use (&$body): int {
+            if (strlen($body) + strlen($piece) > LF_BYTE_LIMIT) {
+                return 0;
+            }
+            $body .= $piece;
+            return strlen($piece);
+        },
+    ]);
+    $ok = curl_exec($handle);
+    $status = (int) curl_getinfo($handle, CURLINFO_HTTP_CODE);
+    $type = (string) curl_getinfo($handle, CURLINFO_CONTENT_TYPE);
+    unset($handle);
+    if ($ok === false) {
+        throw new RuntimeException('Роутер не получил ответ от NNMClub. Попробуйте ещё раз.');
+    }
+    if ($download && $status === 302 && str_starts_with($url, NNM_HOME . '/forum/download.php?') &&
+        preg_match('~^(?:https:)?//bulk\.nnmclub\.to/download\.php\?[^#\s]+$~D', $location) === 1) {
+        return nnmRequest(str_starts_with($location, '//') ? 'https:' . $location : $location, true);
+    }
+    if ($download && ($status === 401 || preg_match('~(?:^|/)login\.php(?:[?#]|$)~', $location))) {
+        throw new RuntimeException('Для этой раздачи NNMClub просит войти. Проверьте доступ на странице раздачи.');
+    }
+    if ($status !== 200) {
+        throw new RuntimeException('NNMClub вернул ошибку HTTP ' . $status . '. Попробуйте ещё раз.');
+    }
+    if ($download && (!str_starts_with($body, 'd') || !str_ends_with($body, 'e') ||
+        !in_array(strtolower(trim(explode(';', $type, 2)[0])), ['application/x-bittorrent', 'application/octet-stream'], true))) {
+        throw new RuntimeException('NNMClub не выдал файл раздачи. Проверьте доступ на странице раздачи.');
+    }
+    return $body;
+}
+
+function trackerHtml(string $body): DOMXPath
+{
+    $html = mb_check_encoding($body, 'UTF-8') ? $body : mb_convert_encoding($body, 'UTF-8', 'Windows-1251');
+    $html = preg_replace('/(<meta\b[^>]*\bcharset\s*=\s*["\']?)(?:windows-1251|cp1251)\b/i', '$1UTF-8', $html) ?? $html;
+    return lfHtml($html);
+}
+
+function nnmPage(string $path): DOMXPath
+{
+    return trackerHtml(nnmRequest(NNM_HOME . $path));
+}
+
+function nnmSearch(string $query): array
+{
+    $page = nnmPage('/forum/tracker.php?nm=' . rawurlencode($query));
+    if ($page->query('//form[.//input[@name="nm"]]')->length === 0) {
+        throw new RuntimeException('NNMClub вернул неожиданную страницу поиска.');
+    }
+    $hits = [];
+    foreach ($page->query('//table[contains(@class,"tablesorter")]//tr[.//a[contains(@class,"topictitle")]]') as $row) {
+        $title = trim($page->evaluate('string(.//a[contains(@class,"topictitle")])', $row));
+        $topic = $page->evaluate('string(.//a[contains(@class,"topictitle")]/@href)', $row);
+        $download = $page->evaluate('string(.//a[starts-with(@href,"download.php?id=")]/@href)', $row);
+        $category = trim($page->evaluate('string(./td[2]/a)', $row));
+        if ($title === '' || preg_match('/кино|фильм|сериал|аниме|телепередач|телешоу/iu', $category) !== 1 ||
+            preg_match('/^viewtopic\.php\?t=([1-9]\d{0,11})$/D', $topic, $topicMatch) !== 1 ||
+            preg_match('/^download\.php\?id=([1-9]\d{0,11})$/D', $download, $downloadMatch) !== 1) {
+            continue;
+        }
+        $bytes = trim($page->evaluate('string(./td[6]/u)', $row));
+        $seeds = trim($page->evaluate('string(./td[contains(@class,"seedmed")]/b)', $row));
+        $hits[] = [
+            'title' => $title,
+            'topic' => $topicMatch[1],
+            'id' => $downloadMatch[1],
+            'details' => implode(' · ', array_filter([
+                $category,
+                ctype_digit($bytes) ? readableBytes((int) $bytes) : '',
+                ctype_digit($seeds) ? 'Сиды: ' . $seeds : '',
+            ])),
+        ];
+        if (count($hits) === 25) {
+            break;
+        }
+    }
+    return $hits;
+}
+
+function nnmId(string $id): bool
+{
+    return preg_match('/^[1-9]\d{0,11}$/D', $id) === 1;
+}
+
+function nnmPosterUrl(DOMXPath $page, DOMElement $post): string
+{
+    $images = $page->query(
+        './/*[self::var or self::img][contains(concat(" ",normalize-space(@class)," ")," postImgAligned ") or @alt="Постер"]',
+        $post
+    );
+    $prefix = NNM_POSTER_ORIGIN . '/forum/image.php?link=';
+    foreach ($images as $image) {
+        foreach (['title', 'data-src', 'src'] as $attribute) {
+            $url = trim($image->getAttribute($attribute));
+            if (strlen($url) <= 2048 && str_starts_with($url, $prefix) &&
+                preg_match('~^https?://[^\s#]+$~iD', rawurldecode(substr($url, strlen($prefix)))) === 1) {
+                return $url;
+            }
+        }
+    }
+    return '';
+}
+
+function nnmTopicDetails(string $topic): array
+{
+    $page = nnmPage('/forum/viewtopic.php?t=' . rawurlencode($topic));
+    $title = trim($page->evaluate('string((//h1/a[@class="maintitle"])[1])'));
+    $post = $page->query('(//div[contains(concat(" ",normalize-space(@class)," ")," postbody ")])[1]')->item(0);
+    if ($title === '' || !$post instanceof DOMElement) {
+        throw new RuntimeException('NNMClub не открыл тему раздачи.');
+    }
+
+    $markup = $page->document->saveHTML($post) ?: '';
+    $markup = preg_replace('~<(script|style)\b[^>]*>.*?</\1>~is', '', $markup) ?? '';
+    $markup = preg_replace('~<(?:br\b[^>]*|/?hr\b[^>]*|/(?:div|p|tr|li)\s*)>~i', "\n", $markup) ?? '';
+    $text = html_entity_decode(strip_tags($markup), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $text = preg_replace('/\[\/?(?:font|color|size|b|i)(?::[a-z0-9]+)?(?:=[^\]\r\n]*)?\]/iu', '', $text) ?? '';
+    $text = preg_replace('/\h+/u', ' ', $text) ?? '';
+    $text = preg_replace('/^ +| +$/m', '', $text) ?? '';
+
+    $synopsis = '';
+    $description = '(?:краткое\s+)?(?:описание(?:\s+(?:фильма|сериала|серии))?|сюжет|о\s+(?:фильме|сериале))';
+    $nextField = '(?:качество(?:\s+видео)?|видео(?:кодек)?|аудио|битрейт[^:\n]*|год\s+выпуска|жанр|продолжительность|доп\.\s*информация|скриншоты|контейнер|субтитры|перевод|технические\s+данные)';
+    if (preg_match('/^' . $description . '\h*:\h*\n*(?!\n|' . $nextField . '\h*:)(.+?)(?=\n(?:\n|' . $nextField . '\h*:)|\z)/imsu',
+        $text, $match)) {
+        $synopsis = mb_strimwidth(trim($match[1]), 0, 1800, '…', 'UTF-8');
+    }
+
+    $size = $page->evaluate('string((//span[starts-with(@title,"Размер блока:")])[1])');
+    $size = trim(preg_replace('/\h+/u', ' ', $size) ?? '');
+    $size = strtr($size, ['.' => ',', 'KB' => 'КБ', 'MB' => 'МБ', 'GB' => 'ГБ', 'TB' => 'ТБ']);
+    $download = $page->evaluate('string((//a[starts-with(@href,"download.php?id=")])[1]/@href)');
+    preg_match('/^download\.php\?id=([1-9]\d{0,11})$/D', $download, $torrent);
+
+    return [
+        'title' => $title,
+        'synopsis' => $synopsis,
+        'size' => $size,
+        'bitrate' => nnmVideoBitrate($text),
+        'poster' => nnmPosterUrl($page, $post),
+        'id' => $torrent[1] ?? '',
+    ];
+}
+
+function nnmVideoBitrate(string $text): string
+{
+    $values = [];
+    foreach (['битрейт\h+видео(?:потока)?', 'видео(?:поток)?'] as $label) {
+        if (preg_match('/^' . $label . '\h*:\h*\n*([^\n]+)/imu', $text, $match)) {
+            $values[] = $match[1];
+        }
+    }
+    if (preg_match('/^(?:video|видео)(?:\h*#\d+)?\h*\n(.*?)(?=^(?:audio|аудио|text|текст|menu|главы)\b|\z)/imsu', $text, $stream) &&
+        preg_match('/^(?:bit\h*rate|битрейт)\h*:\h*([^\n]+)/imu', $stream[1], $match)) {
+        $values[] = $match[1];
+    }
+    foreach ($values as $value) {
+        if (preg_match('/(?<![\pL\d])([~≈]?)\h*(\d{1,3}(?:\h\d{3})+|\d+)([.,]\d+)?\h*([kmкм])(?:bps|b\/s|bit\/s|бит(?:\/(?:с(?:ек)?))?)(?![\pL\d])/iu', $value, $match)) {
+            $number = (int) (preg_replace('/\h/u', '', $match[2]) ?? '');
+            $unit = in_array(mb_strtolower($match[4]), ['m', 'м'], true) ? 'Мбит/с' : 'Кбит/с';
+            return $match[1] . number_format($number, 0, ',', ' ') . str_replace('.', ',', $match[3]) . ' ' . $unit;
+        }
+    }
+    return '';
+}
+
+function readTorrentValue(string $bytes, int &$offset, int &$budget, int $depth = 0, ?string &$infoHash = null): mixed
 {
     if (--$budget < 0 || $depth > 24 || !isset($bytes[$offset])) {
         throw new RuntimeException('Список файлов в раздаче не удалось прочитать.');
@@ -475,7 +665,11 @@ function readTorrentValue(string $bytes, int &$offset, int &$budget, int $depth 
             if (!is_string($key) || array_key_exists($key, $value)) {
                 throw new RuntimeException('Список файлов в раздаче повреждён.');
             }
+            $start = $offset;
             $value[$key] = readTorrentValue($bytes, $offset, $budget, $depth + 1);
+            if ($depth === 0 && $key === 'info' && $infoHash !== null) {
+                $infoHash = sha1(substr($bytes, $start, $offset - $start));
+            }
         }
         $offset++;
         return $value;
@@ -496,14 +690,18 @@ function readTorrentValue(string $bytes, int &$offset, int &$budget, int $depth 
     throw new RuntimeException('Список файлов в раздаче повреждён.');
 }
 
-function torrentFileList(string $bytes): array
+function torrentFileList(string $bytes, string $expectedHash = ''): array
 {
     $offset = 0;
     $budget = 16000;
-    $meta = readTorrentValue($bytes, $offset, $budget);
+    $infoHash = $expectedHash === '' ? null : '';
+    $meta = readTorrentValue($bytes, $offset, $budget, 0, $infoHash);
     $info = $meta['info'] ?? null;
     if ($offset !== strlen($bytes) || !is_array($info)) {
         throw new RuntimeException('Раздача не содержит списка файлов.');
+    }
+    if ($expectedHash !== '' && !hash_equals($expectedHash, $infoHash)) {
+        throw new RuntimeException('Файл с трекера относится к другой раздаче.');
     }
     $files = $info['files'] ?? null;
     if ($files === null && is_int($info['length'] ?? null)) {
@@ -542,11 +740,16 @@ function prepareTorrentPreview(array $picker, array $choice, string $bytes, arra
     if (count($files) > 300) {
         throw new RuntimeException('В раздаче слишком много файлов для выбора на этой странице.');
     }
-    $season = (int) substr($picker['target'], -6, 3);
-    $episode = (int) substr($picker['target'], -3);
-    $pattern = sprintf('/(?<![a-z0-9])(?:s0*%d[ ._-]*e0*%d|0*%dx0*%d)(?!\d)/i', $season, $episode, $season, $episode);
-    $matches = array_keys(array_filter($files, static fn (array $file): bool =>
-        preg_match($pattern, basename($file[0])) === 1));
+    $matches = [];
+    if (($picker['source'] ?? '') === '') {
+        $season = (int) substr($picker['target'], -6, 3);
+        $episode = (int) substr($picker['target'], -3);
+        $pattern = sprintf('/(?<![a-z0-9])(?:s0*%d[ ._-]*e0*%d|0*%dx0*%d)(?!\d)/i', $season, $episode, $season, $episode);
+        $matches = array_keys(array_filter($files, static fn (array $file): bool =>
+            preg_match($pattern, basename($file[0])) === 1));
+    } elseif (count($files) === 1) {
+        $matches = array_keys($files);
+    }
     $visible = array_map(static fn (array $file): array =>
         [mb_strcut(mb_scrub($file[0], 'UTF-8'), 0, 220, 'UTF-8'), $file[1]], $files);
     $preview = [
@@ -609,11 +812,98 @@ function releasePicker(string $ticket): ?array
     return $picker !== null && hash_equals($picker['ticket'], $ticket) ? $picker : null;
 }
 
-function searchUrl(string $query, string $series = '', string $detail = ''): string
+function searchUrl(string $query, string $series = '', string $detail = '', string $source = ''): string
 {
-    $params = array_filter(['q' => $query, 'series' => $series, 'detail' => $detail],
+    $params = array_filter(['q' => $query, 'series' => $series, 'detail' => $detail, 'source' => $source],
         static fn (string $value): bool => $value !== '');
     return GIGA_URL . ($params === [] ? '' : '?' . http_build_query($params));
+}
+
+function catalogSortMode(string $sort): string
+{
+    return in_array($sort, ['size', 'quality'], true) ? $sort : 'seeds';
+}
+
+function catalogUrl(
+    string $query, string $mediaType = '', string $mediaId = '', string $sort = 'seeds', string $direction = 'desc'
+): string
+{
+    $params = array_filter([
+        'q' => $query, 'media_id' => $mediaId, 'media_type' => $mediaType,
+        'sort' => $sort === 'seeds' ? '' : $sort, 'dir' => $direction === 'asc' ? 'asc' : '',
+    ],
+        static fn (string $value): bool => $value !== '');
+    return GIGA_URL . ($params === [] ? '' : '?' . http_build_query($params));
+}
+
+function catalogIdentity(array $fields): array
+{
+    $type = field($fields, 'media_type');
+    $id = field($fields, 'media_id');
+    return in_array($type, ['movie', 'tv'], true) && preg_match('/^[1-9][0-9]{0,9}$/D', $id) === 1
+        ? [$type, $id] : ['', ''];
+}
+
+function catalogCredentials(): array
+{
+    $raw = is_file(GIGA_CATALOG_CONFIG) ? @file_get_contents(GIGA_CATALOG_CONFIG, false, null, 0, 4096) : false;
+    $config = $raw === false ? [] : json_decode($raw, true);
+    if (!is_array($config)) {
+        throw new RuntimeException('Проверьте настройки каталога на роутере.');
+    }
+    return [
+        trim((string) (getenv('GIGA_TMDB_BEARER_TOKEN') ?: field($config, 'tmdb_token'))),
+        trim((string) (getenv('GIGA_JACRED_API_KEY') ?: field($config, 'jacred_key'))),
+    ];
+}
+
+function catalogSearchCached(string $query): array
+{
+    global $gigaSession;
+    $key = mb_strtolower($query, 'UTF-8');
+    $cached = $gigaSession['catalog_search'] ?? [];
+    if (($cached['key'] ?? '') !== $key || ($cached['until'] ?? 0) <= time()) {
+        [$token] = catalogCredentials();
+        $cached = ['key' => $key, 'until' => time() + 300, 'items' => catalogSearch($query, $token)];
+        $gigaSession['catalog_search'] = $cached;
+    }
+    return $cached['items'];
+}
+
+function catalogTitleCached(string $type, string $id): array
+{
+    global $gigaSession;
+    $key = 'sort-v2:' . $type . ':' . $id;
+    $cached = $gigaSession['catalog_title'] ?? [];
+    if (($cached['key'] ?? '') !== $key || ($cached['until'] ?? 0) <= time()) {
+        [$token, $jacredKey] = catalogCredentials();
+        $item = catalogDetails($type, $id, $token);
+        $releases = array_column(catalogReleases($item, $jacredKey), null, 'id');
+        $cached = ['key' => $key, 'until' => time() + 300, 'item' => $item, 'releases' => $releases];
+        $gigaSession['catalog_title'] = $cached;
+    }
+    return $cached;
+}
+
+function catalogTorrentBytes(array $release): ?string
+{
+    global $gigaSession;
+    $topic = $release['topic_id'] ?? '';
+    if (!nnmId($topic)) {
+        return null;
+    }
+    try {
+        if (($release['topic_source'] ?? '') === 'nnmclub') {
+            $id = nnmTopicDetails($topic)['id'];
+            return nnmId($id) ? nnmRequest(NNM_HOME . '/forum/download.php?id=' . $id, true) : null;
+        }
+        if (($release['topic_source'] ?? '') === 'rutracker' && !empty($gigaSession['rt_cookies'])) {
+            return rtTorrent($topic);
+        }
+    } catch (RuntimeException) {
+        return null;
+    }
+    return null;
 }
 
 function transmissionRpc(string $method, array $arguments = []): array
@@ -710,14 +1000,14 @@ function transmissionConnect(string $user, string $password, bool $moveIncomplet
     }
 }
 
-function queueOnGiga(string $bytes, array $selected = [], int $fileCount = 0): bool
+function queueOnGiga(string $payload, array $selected = [], int $fileCount = 0, bool $magnet = false): bool
 {
     $movies = realpath(GIGA_MOVIES);
     if ($movies === false || !is_dir($movies)) {
         throw new RuntimeException('На USB-диске не найдена папка Movies/download.');
     }
     $arguments = [
-        'metainfo' => base64_encode($bytes),
+        $magnet ? 'filename' : 'metainfo' => $magnet ? $payload : base64_encode($payload),
         'download-dir' => $movies,
         'paused' => false,
     ];
@@ -929,7 +1219,8 @@ ini_set('display_errors', '0');
 header('Content-Type: text/html; charset=utf-8');
 header('Cache-Control: no-store');
 header('Referrer-Policy: no-referrer');
-header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: " . LF_HOME . "; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: " .
+    "https://image.tmdb.org; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
 header('X-Content-Type-Options: nosniff');
 
 $familyEntry = GIGA_URL === GIGA_FAMILY_URL;
@@ -939,10 +1230,19 @@ if (!$familyEntry && empty($_SERVER['REMOTE_USER']) && empty($_SERVER['PHP_AUTH_
 }
 
 $gigaSession = [];
+$trackerNames = ['nnmclub' => 'NNMClub', 'rutracker' => 'RuTracker'];
+$trackerHomes = ['nnmclub' => NNM_HOME, 'rutracker' => RT_HOME];
 $query = mb_substr(field($_GET, 'q'), 0, 120);
+[$mediaType, $mediaId] = catalogIdentity($_GET);
+$releaseSort = catalogSortMode(field($_GET, 'sort'));
+$releaseDirection = field($_GET, 'dir') === 'asc' ? 'asc' : 'desc';
+$catalogHits = $catalogReleases = [];
+$catalogTitle = $wholeRelease = null;
+$source = field($_GET, 'source');
+$source = isset($trackerNames[$source]) ? $source : '';
 $series = field($_GET, 'series');
 $detail = field($_GET, 'detail');
-if (!lfTitlePath($detail)) {
+if ($source !== '' ? !nnmId($detail) : !lfTitlePath($detail)) {
     $detail = '';
 }
 $sections = ['search' => 'Поиск', 'downloads' => 'Загрузки', 'files' => 'Файлы'];
@@ -952,10 +1252,12 @@ if (!isset($sections[$section])) {
 }
 $hits = $episodes = $torrents = $videos = [];
 $notice = $error = $captcha = '';
-$showLogin = $showTransmission = $showFileSelection = false;
+$showLogin = $showRtLogin = $showTransmission = $showFileSelection = false;
 $showFamilyLogin = $familyEntry;
 $confirmation = $picker = null;
 $titleDetails = ['', ''];
+$trackerDetails = null;
+$rtTarget = $rtTitle = '';
 $stage = 'открытие страницы';
 try {
     $isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
@@ -973,13 +1275,15 @@ try {
         startGigaSession($id, $action !== 'family-logout');
     }
     $showFamilyLogin = $familyEntry && empty($gigaSession['family_access']);
-    if ($familyEntry && field($_GET, 'asset') === 'header') {
+    $asset = field($_GET, 'asset');
+    if ($asset === 'tmdb-logo' || ($familyEntry && $asset === 'header')) {
         if ($showFamilyLogin) {
             http_response_code(404);
             exit;
         }
-        header('Content-Type: image/jpeg');
-        @readfile(__DIR__ . '/giga-family-cat.jpg');
+        $file = $asset === 'tmdb-logo' ? 'giga-tmdb-logo.svg' : 'giga-family-cat.jpg';
+        header('Content-Type: ' . ($asset === 'tmdb-logo' ? 'image/svg+xml' : 'image/jpeg'));
+        @readfile(__DIR__ . '/' . $file);
         exit;
     }
     if ($showFamilyLogin) {
@@ -990,12 +1294,15 @@ try {
             throw new RuntimeException('Страница устарела. Обновите её и повторите.');
         }
         $query = mb_substr(field($_POST, 'q'), 0, 120);
+        [$mediaType, $mediaId] = catalogIdentity($_POST);
+        $source = field($_POST, 'source');
+        $source = isset($trackerNames[$source]) ? $source : '';
         $series = field($_POST, 'series');
         if (!lfTitlePath($series) || !str_starts_with($series, '/series/')) {
             $series = '';
         }
         $detail = field($_POST, 'detail');
-        if (!lfTitlePath($detail)) {
+        if ($source !== '' ? !nnmId($detail) : !lfTitlePath($detail)) {
             $detail = '';
         }
         $returnSection = field($_POST, 'section');
@@ -1007,6 +1314,8 @@ try {
             header('Location: ' . GIGA_URL, true, 303);
             exit;
         }
+        $releaseSort = catalogSortMode(field($_POST, 'sort'));
+        $releaseDirection = field($_POST, 'dir') === 'asc' ? 'asc' : 'desc';
         $extra = [];
         $ticket = field($_POST, 'pick');
         if ($ticket !== '' && in_array($action, ['login', 'connect', 'choose-release', 'download-files'], true)) {
@@ -1018,13 +1327,35 @@ try {
             $query = $picker['query'];
             $series = $picker['series'];
             $detail = $picker['detail'] ?? '';
+            $source = $picker['source'] ?? '';
+            if ($source === 'catalog') {
+                [$mediaType, $mediaId] = [$picker['media_type'], $picker['media_id']];
+                $releaseSort = catalogSortMode($picker['sort'] ?? '');
+                $releaseDirection = ($picker['dir'] ?? '') === 'asc' ? 'asc' : 'desc';
+            }
             $showFileSelection = isset($picker['preview']) &&
                 ($action === 'download-files' || field($_POST, 'file-selection') === '1');
         }
         $torrent = null;
+        $magnet = false;
         $quality = '';
         $selected = [];
         $fileCount = 0;
+        if ($action === 'rutracker-login') {
+            $source = 'rutracker';
+            $stage = 'вход в RuTracker';
+            $showRtLogin = true;
+            $rtTarget = field($_POST, 'target');
+            $rtTitle = mb_substr(field($_POST, 'title'), 0, 240);
+            rtLogin(field($_POST, 'user'), is_string($_POST['password'] ?? null) ? $_POST['password'] : '');
+            $showRtLogin = false;
+            if (!nnmId($rtTarget)) {
+                $gigaSession['notice'] = 'Вы вошли в RuTracker.';
+                header('Location: ' . searchUrl($query, '', $detail, $source), true, 303);
+                exit;
+            }
+            $action = 'rutracker-download';
+        }
         if ($action === 'login') {
             $stage = 'вход в LostFilm';
             $showLogin = true;
@@ -1041,6 +1372,55 @@ try {
             );
             $showTransmission = false;
             $notice = 'Transmission подключён.';
+        } elseif ($action === 'catalog-download' || $action === 'catalog-download-whole') {
+            $stage = 'выбор раздачи JacRed';
+            $target = field($_POST, 'target');
+            if ($mediaId === '' || preg_match('/^[a-f0-9]{40}$/D', $target) !== 1) {
+                throw new RuntimeException('Выберите раздачу из карточки фильма или сериала.');
+            }
+            if (empty($gigaSession['transmission'])) {
+                throw new TransmissionLoginRequired('Подключите Transmission и выберите раздачу снова.');
+            }
+            $bundle = catalogTitleCached($mediaType, $mediaId);
+            $release = $bundle['releases'][$target] ?? null;
+            if ($release === null) {
+                throw new RuntimeException('Раздача больше не найдена. Вернитесь к списку и выберите её снова.');
+            }
+            $quality = $release['quality'];
+            $whole = $action === 'catalog-download-whole';
+            $torrent = $whole ? null : catalogTorrentBytes($release);
+            if ($torrent !== null) {
+                $files = torrentFileList($torrent, $target);
+                $videoFiles = torrentEpisodeChoices($files);
+                if ($videoFiles === []) {
+                    throw new RuntimeException('В выбранной раздаче нет видеофайлов.');
+                }
+                $fileCount = count($files);
+                if (count($videoFiles) > 1) {
+                    clearTorrentPreview($gigaSession['release_picker'] ?? null);
+                    $picker = [
+                        'ticket' => bin2hex(random_bytes(16)), 'expires' => time() + 900,
+                        'source' => 'catalog', 'title' => $release['title'], 'query' => $query,
+                        'series' => '', 'variants' => [],
+                        'media_type' => $mediaType, 'media_id' => $mediaId,
+                        'sort' => $releaseSort, 'dir' => $releaseDirection,
+                    ];
+                    $picker['preview'] = prepareTorrentPreview($picker, $release, $torrent, $videoFiles, $fileCount);
+                    unset($gigaSession['catalog_search'], $gigaSession['catalog_title']);
+                    $gigaSession['release_picker'] = $picker;
+                    $showFileSelection = true;
+                    $torrent = null;
+                } elseif ($fileCount > 1) {
+                    $selected = array_keys($videoFiles);
+                }
+            } elseif ($mediaType === 'tv' && !$whole) {
+                $wholeRelease = $release;
+                $catalogTitle = $bundle['item'];
+                $catalogReleases = catalogOrderedReleases($bundle['releases'], $releaseSort, $releaseDirection);
+            } else {
+                $torrent = $release['magnet'] . '&dn=' . rawurlencode($release['title']);
+                $magnet = true;
+            }
         } elseif ($action === 'prepare-download') {
             $target = field($_POST, 'target');
             $isFilm = lfTitlePath($target) && str_starts_with($target, '/movies/');
@@ -1077,6 +1457,51 @@ try {
                     $showFileSelection = true;
                     $torrent = null;
                 }
+            }
+        } elseif ($action === 'nnm-download' || $action === 'rutracker-download') {
+            $source = $action === 'nnm-download' ? 'nnmclub' : 'rutracker';
+            $quality = $trackerNames[$source];
+            $title = mb_substr(field($_POST, 'title'), 0, 240);
+            $target = field($_POST, 'target');
+            if (!nnmId($target)) {
+                throw new RuntimeException('Выберите раздачу ' . $quality . ' из результатов поиска.');
+            }
+            if ($source === 'rutracker') {
+                $rtTarget = $target;
+                $rtTitle = $title;
+            }
+            $stage = 'получение выбранной раздачи ' . $quality;
+            $torrent = $source === 'nnmclub' ? nnmRequest(NNM_HOME . '/forum/download.php?id=' . $target, true) : rtTorrent($target);
+            $files = torrentFileList($torrent);
+            $videoFiles = torrentEpisodeChoices($files);
+            if ($videoFiles === []) {
+                throw new RuntimeException('В раздаче ' . $quality . ' нет видеофайлов.');
+            }
+            $fileCount = count($files);
+            clearTorrentPreview($gigaSession['release_picker'] ?? null);
+            unset($gigaSession['release_picker']);
+            if (count($videoFiles) > 1 || empty($gigaSession['transmission'])) {
+                $picker = [
+                    'ticket' => bin2hex(random_bytes(16)),
+                    'expires' => time() + 900,
+                    'source' => $source,
+                    'title' => $title,
+                    'query' => $query,
+                    'series' => '',
+                    'detail' => $detail,
+                    'variants' => [],
+                ];
+                $picker['preview'] = prepareTorrentPreview(
+                    $picker, ['quality' => $quality, 'title' => ''], $torrent, $videoFiles, $fileCount
+                );
+                $gigaSession['release_picker'] = $picker;
+                $showFileSelection = true;
+                $torrent = null;
+                if (empty($gigaSession['transmission'])) {
+                    throw new TransmissionLoginRequired();
+                }
+            } elseif ($fileCount > 1) {
+                $selected = array_keys($videoFiles);
             }
         } elseif ($action === 'download-files') {
             $preview = $picker['preview'] ?? null;
@@ -1122,7 +1547,7 @@ try {
                 throw new TransmissionLoginRequired();
             }
             $stage = 'добавление в Transmission';
-            $notice = queueOnGiga($torrent, $selected, $fileCount)
+            $notice = queueOnGiga($torrent, $selected, $fileCount, $magnet)
                 ? 'Добавлено в Transmission' . ($quality === '' ? '' : ' · ' . $quality) .
                     ($selected === [] ? '.' : ' · Выбрано файлов ' . count($selected) . '.')
                 : 'Раздача уже есть в списке Transmission.';
@@ -1131,76 +1556,96 @@ try {
             $picker = null;
             $section = 'downloads';
         }
-        if ($picker !== null) {
-            if (!isset($picker['variants'])) {
-                if (empty($gigaSession['lf_login'])) {
-                    throw new LostFilmLoginRequired();
+        if ($wholeRelease === null) {
+            if ($picker !== null) {
+                if (!isset($picker['variants'])) {
+                    if (empty($gigaSession['lf_login'])) {
+                        throw new LostFilmLoginRequired();
+                    }
+                    $stage = 'получение вариантов качества LostFilm';
+                    $target = $picker['target'];
+                    $picker['variants'] = lfReleases($picker['is_film'] ? lfFilmId($target) : $target);
+                    $picker['expires'] = time() + 900;
+                    $gigaSession['release_picker'] = $picker;
                 }
-                $stage = 'получение вариантов качества LostFilm';
-                $target = $picker['target'];
-                $picker['variants'] = lfReleases($picker['is_film'] ? lfFilmId($target) : $target);
-                $picker['expires'] = time() + 900;
-                $gigaSession['release_picker'] = $picker;
+                $extra['pick'] = $picker['ticket'];
+                if ($showFileSelection) {
+                    $extra['files'] = '1';
+                }
             }
-            $extra['pick'] = $picker['ticket'];
-            if ($showFileSelection) {
-                $extra['files'] = '1';
+            $gigaSession['notice'] = $notice;
+            $params = ['section' => $section] + $extra;
+            if ($section === 'search' && $query !== '') {
+                $params['q'] = $query;
             }
+            if ($section === 'search' && $mediaId !== '') {
+                $params['media_id'] = $mediaId;
+                $params['media_type'] = $mediaType;
+                if ($releaseSort !== 'seeds') {
+                    $params['sort'] = $releaseSort;
+                }
+                if ($releaseDirection === 'asc') {
+                    $params['dir'] = 'asc';
+                }
+            }
+            if ($section === 'search' && $series !== '') {
+                $params['series'] = $series;
+            }
+            if ($section === 'search' && $detail !== '') {
+                $params['detail'] = $detail;
+            }
+            if ($source !== '') {
+                $params['source'] = $source;
+            }
+            header('Location: ' . GIGA_URL . '?' . http_build_query($params), true, 303);
+            exit;
         }
-        $gigaSession['notice'] = $notice;
-        $params = ['section' => $section] + $extra;
-        if ($section === 'search' && $query !== '') {
-            $params['q'] = $query;
-        }
-        if ($section === 'search' && $series !== '') {
-            $params['series'] = $series;
-        }
-        if ($section === 'search' && $detail !== '') {
-            $params['detail'] = $detail;
-        }
-        header('Location: ' . GIGA_URL . '?' . http_build_query($params), true, 303);
-        exit;
     }
-    $notice = (string) ($gigaSession['notice'] ?? '');
-    unset($gigaSession['notice']);
-    $request = $gigaSession['removal'] ?? null;
-    if (field($_GET, 'confirm') === '1' && $request !== null &&
-        $request['section'] === $section && $request['expires'] >= time()) {
-        $confirmation = $request;
-    }
-    if ($section === 'downloads') {
-        $stage = 'чтение списка Transmission';
-        if (empty($gigaSession['transmission'])) {
-            $showTransmission = true;
-        } elseif ($confirmation === null) {
-            $torrents = transmissionTorrents();
+    if (!$isPost) {
+        $notice = (string) ($gigaSession['notice'] ?? '');
+        unset($gigaSession['notice']);
+        $request = $gigaSession['removal'] ?? null;
+        if (field($_GET, 'confirm') === '1' && $request !== null &&
+            $request['section'] === $section && $request['expires'] >= time()) {
+            $confirmation = $request;
         }
-    } elseif ($section === 'files') {
-        $stage = 'чтение видео с диска';
-        if (empty($gigaSession['transmission'])) {
-            $showTransmission = true;
-        } elseif ($confirmation === null) {
-            $videos = localVideos();
-        }
-    } else {
-        $ticket = field($_GET, 'pick');
-        if ($ticket !== '') {
-            $picker = releasePicker($ticket);
-            if (!isset($picker['variants'])) {
-                $picker = null;
-                $error = 'Список раздач устарел. Нажмите «Скачать» у фильма или серии ещё раз.';
+        if ($section === 'downloads') {
+            $stage = 'чтение списка Transmission';
+            if (empty($gigaSession['transmission'])) {
+                $showTransmission = true;
+            } elseif ($confirmation === null) {
+                $torrents = transmissionTorrents();
             }
-            $showFileSelection = isset($picker['preview']) && field($_GET, 'files') === '1';
-        }
-        if ($picker === null && $detail !== '') {
-            $stage = 'загрузка описания LostFilm';
-            $titleDetails = lfTitleDetails($detail);
-        } elseif ($picker === null && lfTitlePath($series) && str_starts_with($series, '/series/')) {
-            $stage = 'поиск серий LostFilm';
-            $episodes = lfEpisodes($series);
-        } elseif ($picker === null && $query !== '') {
-            $stage = 'поиск в LostFilm';
-            $hits = lfSearch($query);
+        } elseif ($section === 'files') {
+            $stage = 'чтение видео с диска';
+            if (empty($gigaSession['transmission'])) {
+                $showTransmission = true;
+            } elseif ($confirmation === null) {
+                $videos = localVideos();
+            }
+        } else {
+            $ticket = field($_GET, 'pick');
+            if ($ticket !== '') {
+                $picker = releasePicker($ticket);
+                if (!isset($picker['variants'])) {
+                    $picker = null;
+                    $error = 'Список раздач устарел. Нажмите «Скачать» у фильма или серии ещё раз.';
+                }
+                $showFileSelection = isset($picker['preview']) && field($_GET, 'files') === '1';
+                if (isset($trackerNames[$picker['source'] ?? ''])) {
+                    $source = $picker['source'];
+                    $showFileSelection = isset($picker['preview']);
+                }
+            }
+            if ($picker === null && $mediaId !== '') {
+                $stage = 'поиск раздач JacRed';
+                $bundle = catalogTitleCached($mediaType, $mediaId);
+                $catalogTitle = $bundle['item'];
+                $catalogReleases = catalogOrderedReleases($bundle['releases'], $releaseSort, $releaseDirection);
+            } elseif ($picker === null && $query !== '') {
+                $stage = 'поиск в TMDB';
+                $catalogHits = catalogSearchCached($query);
+            }
         }
     }
 } catch (FamilyLoginRequired) {
@@ -1208,6 +1653,24 @@ try {
 } catch (LostFilmLoginRequired) {
     unset($gigaSession['lf_login'], $gigaSession['lf_cookies']);
     $showLogin = true;
+} catch (RuTrackerLoginRequired $exception) {
+    $showRtLogin = true;
+    $error = $exception->getMessage();
+} catch (RuTrackerChallenge $exception) {
+    $showRtLogin = false;
+    $error = $exception->getMessage();
+    if (!$isPost && $query !== '' && $detail === '') {
+        try {
+            $hits = nnmWithSearchPosters($query, nnmSearch($query));
+            if ($hits !== []) {
+                $source = 'nnmclub';
+                $notice = 'RuTracker отклоняет автоматический поиск. Показаны раздачи NNMClub.';
+                $error = '';
+            }
+        } catch (RuntimeException) {
+            // Keep the RuTracker message when the alternate search also fails.
+        }
+    }
 } catch (TransmissionLoginRequired $exception) {
     $showTransmission = true;
     $error = $exception->getMessage();
@@ -1232,8 +1695,16 @@ if ($showLogin) {
         }
     }
 }
-$showPicker = isset($picker['variants']) && !$showLogin && !$showTransmission;
-$backToSearch = searchUrl($picker['query'] ?? $query, $picker['series'] ?? $series, $picker['detail'] ?? $detail);
+$showPicker = isset($picker['variants']) && !$showLogin && !$showRtLogin && !$showTransmission;
+$backToSearch = searchUrl($picker['query'] ?? $query, $picker['series'] ?? $series, $picker['detail'] ?? $detail, $source);
+if (($picker['source'] ?? '') === 'catalog') {
+    $backToSearch = catalogUrl(
+        $picker['query'], $picker['media_type'], $picker['media_id'], $picker['sort'] ?? 'seeds', $picker['dir'] ?? 'desc'
+    );
+}
+$trackerName = $trackerNames[$source] ?? '';
+$trackerHome = $trackerHomes[$source] ?? '';
+$trackerDownload = $source === 'rutracker' ? 'rutracker-download' : 'nnm-download';
 $headerPhoto = $familyEntry ? ($showFamilyLogin ? GIGA_ICON : GIGA_URL . '?asset=header') : '/rutorrent/giga-family-cat.jpg';
 $familyCsrf = $showFamilyLogin ? familyLoginToken() : '';
 ?>
@@ -1246,7 +1717,7 @@ $familyCsrf = $showFamilyLogin ? familyLoginToken() : '';
 <meta name="apple-mobile-web-app-title" content="Фильмы семьи Печеневых">
 <link rel="apple-touch-icon" sizes="180x180" href="<?= GIGA_ICON ?>">
 <link rel="icon" type="image/png" sizes="180x180" href="<?= GIGA_ICON ?>">
-<title>Фильмы семьи Печеневых</title>
+<title>Кинотеатр Печеневых</title>
 <style>
 :root{color-scheme:dark;--bg:#101820;--panel:#192631;--line:#31424d;--text:#f2f5f1;--muted:#b7c5c9;--accent:#a4d7fa;--danger:#ffc2b5}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,sans-serif}
@@ -1257,6 +1728,18 @@ main{max-width:660px;margin:auto;padding:max(26px,calc(env(safe-area-inset-top) 
 .family-header h1 span{display:block;margin-top:.1em;color:#f2d5ad}
 h2{margin:0 0 12px;font-size:23px;letter-spacing:-.03em}
 a{color:var(--accent)}form{margin:0}.search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-bottom:20px}
+.search-sources{grid-column:1/-1;margin:0 0 3px;padding:0;border:0;min-width:0}
+.search-sources legend{padding:0;margin:0 0 6px;color:var(--muted);font-size:13px;font-weight:650}
+.source-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.source{position:relative;display:block;min-width:0;cursor:pointer;--source-ink:#ffc5bd;--source-base:#251b20;--source-active:#50282f;--source-line:#a8545e}
+.source.nnm{--source-ink:#bde3ff;--source-base:#172738;--source-active:#254c73;--source-line:#6c9fca}
+.source.rt{--source-ink:#ffdfad;--source-base:#2a2216;--source-active:#533b1c;--source-line:#c49660}
+.source input{position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0}
+.source span{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:46px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--source-base);color:var(--source-ink);font-size:15px;font-weight:730}
+.source span::after{content:'';width:12px;height:12px;flex:none;border:1px solid currentColor;border-radius:50%;opacity:.65}
+.source input:checked+span{border-color:var(--source-line);background:var(--source-active)}
+.source input:checked+span::after{background:currentColor;box-shadow:inset 0 0 0 2px var(--source-active);opacity:1}
+.source input:focus-visible+span{outline:2px solid var(--source-ink);outline-offset:2px}
 input,button,.button{font:inherit;min-height:48px;border-radius:10px;padding:11px 13px}
 input{min-width:0;width:100%;border:1px solid var(--line);background:var(--panel);color:var(--text)}
 button,.button{display:inline-flex;align-items:center;justify-content:center;background:var(--accent);border:0;color:#132334;font-weight:700;white-space:nowrap;text-decoration:none;cursor:pointer}
@@ -1267,6 +1750,7 @@ button,.button{display:inline-flex;align-items:center;justify-content:center;bac
 .row strong{display:block;overflow-wrap:anywhere}.secondary,.empty,footer{color:var(--muted)}.secondary{display:block;font-size:14px}
 .result{align-items:flex-start}.film{min-width:0;display:flex;align-items:flex-start;gap:12px}
 .film img{flex:none;width:clamp(64px,20vw,104px);height:auto;aspect-ratio:5/3;object-fit:cover;background:var(--panel);border-radius:7px}
+.film img.release-poster{width:clamp(60px,19vw,90px);aspect-ratio:2/3;object-fit:contain}
 .film a{color:var(--text);text-decoration:none}.film a:hover{text-decoration:underline}
 .film .metadata{margin-top:4px;overflow-wrap:anywhere}.rating{color:var(--accent);font-size:13px}
 .notice,.error{padding:12px 14px;border:1px solid var(--line);border-radius:10px}.notice{color:var(--accent)}.error{color:#ffb5a7}
@@ -1298,7 +1782,16 @@ progress{display:block;width:100%;height:7px;margin-top:10px;accent-color:var(--
 .release button:hover,.release button:focus-visible{background:#c1e6ff}
 .detail-card{background:var(--panel);padding:18px;border:1px solid var(--line);border-radius:14px}
 .detail-card p{margin:0 0 14px;overflow-wrap:anywhere}
+.detail-card h2{overflow-wrap:anywhere}
+.tracker-card-body{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-items:start}
+.tracker-card-body:has(.tracker-poster){grid-template-columns:minmax(128px,30%) minmax(0,1fr)}
+.tracker-poster{display:block;width:100%;height:auto;aspect-ratio:2/3;object-fit:contain;border:1px solid var(--line);border-radius:12px;background:#101820}
 .detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.detail-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:0 0 16px}
+.detail-facts div{padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:#15212b}
+.detail-facts dt{color:var(--muted);font-size:13px}
+.detail-facts dd{margin:2px 0 0;font-weight:700}
+.detail-synopsis{white-space:pre-line}
 .result .film a.description-link{display:inline-flex;align-items:center;min-height:32px;margin-top:2px;color:var(--accent);font-size:14px}
 .episode-list{display:grid;gap:8px}
 .episode-file{display:flex;align-items:center;gap:12px;min-height:54px;padding:9px 12px;border:1px solid #3b5160;border-radius:12px;background:#14232e;cursor:pointer}
@@ -1313,12 +1806,17 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
     .family-header{min-height:clamp(152px,42vw,195px);margin-bottom:16px}
     .family-header img{width:52%}
     .family-header h1{font-size:clamp(25px,7.45vw,36px)}
+    .tracker-card-body:has(.tracker-poster){grid-template-columns:minmax(0,1fr);gap:14px}
+    .tracker-poster{width:min(58%,176px);margin:auto}
     .tabs{margin-bottom:16px;background:#141f29}.tabs a{min-height:44px;font-size:15px}
     .tabs a[aria-current]{background:#263744}
     .search{gap:9px;margin-bottom:15px}
+    .source-options{gap:6px}
+    .source span{gap:4px;padding-inline:8px;font-size:14px}
+    .source span::after{width:10px;height:10px}
     .result{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-bottom:8px;padding:12px;border:1px solid var(--line);border-radius:13px;background:#15212b}
     .result .film{grid-column:1/-1;width:100%;gap:11px}
-    .result .film img{width:76px;aspect-ratio:4/3;object-position:center}
+    .result .film img:not(.release-poster){width:76px;aspect-ratio:4/3;object-position:center}
     .result>form,.result>.button{grid-column:2}
     .result>form button,.result>.button{min-height:44px;font-size:14px}
     .picker-backdrop{place-items:end center;padding:max(14px,env(safe-area-inset-top)) 0 0}
@@ -1326,16 +1824,120 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
     .release{padding:10px}.release button{padding-inline:10px}
 }
 @media(max-width:360px){main{padding-left:max(14px,env(safe-area-inset-left));padding-right:max(14px,env(safe-area-inset-right))}button,.button{padding-inline:9px}.row{gap:8px}}
+<?php readfile(__DIR__ . '/giga-cinema-ui.css'); ?>
+.catalog-search > input[type="search"],
+.catalog-search > button,
+.catalog-search::before,
+.catalog-search::after {
+    grid-row: 1;
+}
+.catalog-results {
+    display: grid;
+    gap: 9px;
+}
+.catalog-results .result {
+    margin: 0;
+}
+.catalog-result-title {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.28;
+    overflow-wrap: anywhere;
+}
+.catalog-result-description {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    margin: 5px 0 0;
+}
+.catalog-detail {
+    margin: 10px 0 22px;
+}
+.catalog-detail .catalog-description {
+    margin-top: 12px;
+}
+.catalog-releases {
+    margin: 0 0 20px;
+}
+.catalog-releases h2 {
+    scroll-margin-top: 72px;
+}
+.catalog-release-order {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+.catalog-release-sort {
+    display: flex;
+    gap: 4px;
+    width: fit-content;
+    max-width: 100%;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #111b29;
+}
+.catalog-release-sort a {
+    display: grid;
+    place-items: center;
+    min-height: 44px;
+    padding: 7px 14px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 650;
+    text-decoration: none;
+}
+.catalog-release-sort a[aria-current] {
+    border-color: #9dc9e93b;
+    background: #304357;
+    color: var(--text);
+}
+.catalog-releases .release-name {
+    margin: 0;
+}
+.catalog-releases .release > form {
+    align-self: center;
+}
+@media (max-width: 540px) {
+    .catalog-detail .tracker-card-body:has(.tracker-poster) {
+        grid-template-columns: minmax(76px, 29%) minmax(0, 1fr);
+    }
+    .catalog-detail .tracker-poster {
+        width: 100%;
+        margin: 0;
+    }
+    .catalog-detail h2 {
+        font-size: clamp(18px, 5vw, 23px);
+    }
+    .catalog-release-sort {
+        width: 100%;
+    }
+    .catalog-release-sort a {
+        flex: 1 1 0;
+        min-width: 0;
+        padding-inline: 5px;
+        font-size: clamp(12px, 3.55vw, 14px);
+        text-align: center;
+    }
+    .catalog-releases .release {
+        align-items: start;
+    }
+}
 </style>
 <main<?= $showPicker ? ' inert' : '' ?>>
 <header class="family-header">
     <img src="<?= h($headerPhoto) ?>" width="675" height="900" alt="Кошка спит, прикрыв мордочку лапой">
-    <h1>Фильмы семьи <span>Печеневых</span></h1>
+    <h1>Кинотеатр <span>Печеневых</span></h1>
 </header>
 <?php if (!$showFamilyLogin): ?>
 <nav class="tabs" aria-label="Разделы">
     <?php foreach ($sections as $key => $label): ?>
-        <a href="<?= h(GIGA_URL . '?section=' . $key) ?>"<?= $key === $section ? ' aria-current="page"' : '' ?>><?= h($label) ?></a>
+        <a href="<?= h(GIGA_URL . '?' . http_build_query(['section' => $key])) ?>"<?= $key === $section ? ' aria-current="page"' : '' ?>><?= h($label) ?></a>
     <?php endforeach; ?>
 </nav>
 <?php endif; ?>
@@ -1357,6 +1959,13 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
     <input type="hidden" name="action" value="connect">
     <input type="hidden" name="section" value="<?= h($section) ?>">
     <input type="hidden" name="q" value="<?= h($query) ?>">
+    <input type="hidden" name="source" value="<?= h($source) ?>">
+    <?php if ($mediaId !== ''): ?>
+        <input type="hidden" name="media_id" value="<?= h($mediaId) ?>">
+        <input type="hidden" name="media_type" value="<?= h($mediaType) ?>">
+        <input type="hidden" name="sort" value="<?= h($releaseSort) ?>">
+        <input type="hidden" name="dir" value="<?= h($releaseDirection) ?>">
+    <?php endif; ?>
     <?php if ($picker !== null): ?>
         <input type="hidden" name="pick" value="<?= h($picker['ticket']) ?>">
         <input type="hidden" name="series" value="<?= h($picker['series']) ?>">
@@ -1391,6 +2000,25 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
     <button><?= $picker !== null ? 'Войти и выбрать качество' : 'Войти' ?></button>
     <?php if ($picker !== null): ?><a href="<?= h($backToSearch) ?>">К результатам</a><?php endif; ?>
 </form>
+<?php elseif ($showRtLogin): ?>
+    <form class="login" method="post" action="<?= GIGA_URL ?>">
+        <?= csrfField() ?>
+        <input type="hidden" name="action" value="rutracker-login">
+        <input type="hidden" name="source" value="rutracker">
+        <input type="hidden" name="q" value="<?= h($query) ?>">
+        <input type="hidden" name="detail" value="<?= h($detail) ?>">
+        <?php if ($rtTarget !== ''): ?>
+            <input type="hidden" name="target" value="<?= h($rtTarget) ?>">
+            <input type="hidden" name="title" value="<?= h($rtTitle) ?>">
+        <?php endif; ?>
+        <strong>Войти в RuTracker</strong>
+        <label>Имя пользователя <input name="user" autocomplete="username" required></label>
+        <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
+        <div class="detail-actions">
+            <button><?= $rtTarget !== '' ? 'Войти и скачать' : 'Войти' ?></button>
+            <a href="<?= h(searchUrl($query, '', $detail, 'rutracker')) ?>">Назад</a>
+        </div>
+    </form>
 <?php elseif ($confirmation !== null): ?>
     <?php [$kind, , $name] = $confirmation['value']; ?>
     <section class="confirm-box">
@@ -1458,86 +2086,155 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
     <?php endforeach; ?>
     <?php if (!$videos && !$error): ?><p class="empty">В этой папке пока нет видео.</p><?php endif; ?>
 <?php else: ?>
-<form class="search" method="get" action="<?= GIGA_URL ?>">
-    <input type="search" name="q" value="<?= h($query) ?>" placeholder="Название фильма или сериала" aria-label="Название фильма или сериала" required>
+<form class="search catalog-search" method="get" action="<?= GIGA_URL ?>" role="search">
+    <input type="search" name="q" value="<?= h($query) ?>" placeholder="Название фильма или сериала"
+           aria-label="Название фильма или сериала" required>
     <button>Найти</button>
 </form>
-<?php if ($detail !== '' && !$showPicker): ?>
-    <p><a href="<?= h(searchUrl($query, $series)) ?>"><?= $series === '' ? 'К результатам' : 'К сериям' ?></a></p>
-    <?php [$detailTitle, $synopsis] = $titleDetails; ?>
-    <?php $isFilmDetail = str_starts_with($detail, '/movies/'); ?>
-    <section class="detail-card">
-        <h2><?= h($detailTitle !== '' ? $detailTitle : basename($detail)) ?></h2>
-        <p class="<?= $synopsis === '' ? 'secondary' : '' ?>"><?= h($synopsis === '' ? 'LostFilm не предоставил описание.' : $synopsis) ?></p>
-        <div class="detail-actions">
-            <?php if ($isFilmDetail): ?>
-                <form method="post" action="<?= GIGA_URL ?>">
-                    <?= csrfField() ?>
-                    <input type="hidden" name="action" value="prepare-download">
-                    <input type="hidden" name="q" value="<?= h($query) ?>">
-                    <input type="hidden" name="detail" value="<?= h($detail) ?>">
-                    <input type="hidden" name="target" value="<?= h($detail) ?>">
-                    <input type="hidden" name="title" value="<?= h($detailTitle) ?>">
-                    <button>Скачать</button>
-                </form>
-            <?php else: ?>
-                <a class="button" href="<?= h(searchUrl($query, $detail)) ?>">Серии</a>
-            <?php endif; ?>
-            <a href="<?= h(LF_HOME . $detail) ?>" target="_blank" rel="noopener noreferrer">На LostFilm</a>
-        </div>
-    </section>
-<?php elseif ($series !== ''): ?>
-    <div class="toolbar">
-        <a href="<?= h(searchUrl($query)) ?>">К результатам</a>
-        <?php if (lfTitlePath($series)): ?><a href="<?= h(searchUrl($query, $series, $series)) ?>">О сериале</a><?php endif; ?>
-    </div>
-    <?php foreach ($episodes as $id => [$title, $original]): ?>
-        <div class="row">
-            <div><strong><?= h($title) ?></strong><span class="secondary"><?= h($original) ?></span></div>
-            <form method="post" action="<?= GIGA_URL ?>">
-                <?= csrfField() ?>
-                <input type="hidden" name="action" value="prepare-download">
-                <input type="hidden" name="q" value="<?= h($query) ?>">
-                <input type="hidden" name="series" value="<?= h($series) ?>">
-                <input type="hidden" name="target" value="<?= h((string) $id) ?>">
-                <input type="hidden" name="title" value="<?= h($title . ($original === '' ? '' : ' · ' . $original)) ?>">
-                <button>Скачать</button>
-            </form>
-        </div>
-    <?php endforeach; ?>
-    <?php if (!$episodes && !$error && !$showPicker): ?><p class="empty">У сериала пока нет доступных серий.</p><?php endif; ?>
-<?php else: ?>
-    <?php foreach ($hits as [$title, $original, $path, $poster, $details, $rating]): ?>
-        <div class="row result">
-            <div class="film">
-                <?php if ($poster !== ''): ?><img src="<?= h($poster) ?>" alt="" width="240" height="144" loading="lazy"><?php endif; ?>
+<?php if ($mediaId !== ''): ?>
+    <p><a href="<?= h(GIGA_URL . '?' . http_build_query(['q' => $query])) ?>">К результатам</a></p>
+    <?php if ($catalogTitle !== null): ?>
+        <?php
+        $meta = [
+            $catalogTitle['type'] === 'tv' ? 'Сериал' : 'Фильм',
+            (string) $catalogTitle['year'],
+            $catalogTitle['original_title'] !== $catalogTitle['title'] ? $catalogTitle['original_title'] : '',
+        ];
+        ?>
+        <section class="detail-card catalog-detail" aria-labelledby="catalog-title">
+            <div class="tracker-card-body">
+                <?php if ($catalogTitle['poster'] !== ''): ?>
+                    <img class="tracker-poster" src="<?= h($catalogTitle['poster']) ?>" alt=""
+                         width="360" height="540" decoding="async">
+                <?php endif; ?>
                 <div>
-                    <strong><?= h($title) ?></strong>
-                    <?php if ($original !== ''): ?><span class="secondary"><?= h($original) ?></span><?php endif; ?>
-                    <?php if ($details !== ''): ?><span class="secondary metadata"><?= h($details) ?></span><?php endif; ?>
-                    <?php if ($rating !== ''): ?><span class="rating">★ <?= h($rating) ?> LostFilm</span><?php endif; ?>
-                    <div><a class="description-link" href="<?= h(searchUrl($query, '', $path)) ?>">Описание</a></div>
+                    <h2 id="catalog-title"><?= h($catalogTitle['title']) ?></h2>
+                    <span class="secondary"><?= h(implode(' · ', array_filter($meta))) ?></span>
+                    <?php if ($catalogTitle['synopsis'] !== ''): ?>
+                        <p class="detail-synopsis catalog-description"><?= h($catalogTitle['synopsis']) ?></p>
+                    <?php endif; ?>
                 </div>
             </div>
-            <?php if (str_starts_with($path, '/movies/')): ?>
-                <form method="post" action="<?= GIGA_URL ?>">
+        </section>
+        <section class="catalog-releases" aria-labelledby="catalog-releases">
+            <h2 id="catalog-releases">Раздачи</h2>
+            <?php if ($wholeRelease !== null): ?>
+                <form class="detail-card" method="post" action="<?= GIGA_URL ?>">
+                    <h3>Скачать всю раздачу?</h3>
+                    <p class="secondary">JacRed нашёл ссылку, но список эпизодов получить не удалось.</p>
+                    <p><?= h($wholeRelease['title']) ?></p>
                     <?= csrfField() ?>
-                    <input type="hidden" name="action" value="prepare-download">
+                    <input type="hidden" name="action" value="catalog-download-whole">
                     <input type="hidden" name="q" value="<?= h($query) ?>">
-                    <input type="hidden" name="target" value="<?= h($path) ?>">
-                    <input type="hidden" name="title" value="<?= h($title) ?>">
-                    <button>Скачать</button>
+                    <input type="hidden" name="media_id" value="<?= h($mediaId) ?>">
+                    <input type="hidden" name="media_type" value="<?= h($mediaType) ?>">
+                    <input type="hidden" name="target" value="<?= h($wholeRelease['id']) ?>">
+                    <input type="hidden" name="sort" value="<?= h($releaseSort) ?>">
+                    <input type="hidden" name="dir" value="<?= h($releaseDirection) ?>">
+                    <div class="actions">
+                        <button>Скачать всю раздачу</button>
+                        <a class="button quiet" href="<?= h(catalogUrl($query, $mediaType, $mediaId, $releaseSort, $releaseDirection)) ?>">Отмена</a>
+                    </div>
                 </form>
-            <?php else: ?>
-                <a class="button" href="<?= h(GIGA_URL . '?' . http_build_query(['q' => $query, 'series' => $path])) ?>">Серии</a>
             <?php endif; ?>
-        </div>
-    <?php endforeach; ?>
-    <?php if ($query !== '' && !$hits && !$error && !$showPicker): ?><p class="empty">В каталоге LostFilm ничего не найдено.</p><?php endif; ?>
+            <?php if ($catalogReleases !== []): ?>
+                <div class="catalog-release-order">
+                    <nav class="catalog-release-sort" aria-label="Критерий сортировки">
+                        <?php foreach (['seeds' => 'По сидам', 'size' => 'По размеру', 'quality' => 'По качеству'] as $sort => $label): ?>
+                            <a href="<?= h(catalogUrl($query, $mediaType, $mediaId, $sort, $releaseDirection) . '#catalog-releases') ?>"
+                               <?= $releaseSort === $sort ? 'aria-current="true"' : '' ?>><?= h($label) ?></a>
+                        <?php endforeach; ?>
+                    </nav>
+                    <nav class="catalog-release-sort" aria-label="Направление сортировки">
+                        <?php foreach (['desc' => 'По убыванию', 'asc' => 'По возрастанию'] as $direction => $label): ?>
+                            <a href="<?= h(catalogUrl($query, $mediaType, $mediaId, $releaseSort, $direction) . '#catalog-releases') ?>"
+                               <?= $releaseDirection === $direction ? 'aria-current="true"' : '' ?>><?= h($label) ?></a>
+                        <?php endforeach; ?>
+                    </nav>
+                </div>
+                <ul class="release-list">
+                    <?php foreach ($catalogReleases as $release): ?>
+                        <?php
+                        $facts = [
+                            $release['tracker'],
+                            $release['size'] > 0 ? readableBytes((int) $release['size']) : '',
+                            isset($release['seeds']) ? 'Сиды ' . $release['seeds'] : '',
+                        ];
+                        ?>
+                        <li class="release">
+                            <div class="release-info">
+                                <?php if ($release['quality'] !== ''): ?>
+                                    <span class="release-quality"><?= h($release['quality']) ?></span>
+                                <?php endif; ?>
+                                <h3 class="release-name"><?= h($release['title']) ?></h3>
+                                <?php if (array_filter($facts) !== []): ?>
+                                    <span class="secondary"><?= h(implode(' · ', array_filter($facts))) ?></span>
+                                <?php endif; ?>
+                            </div>
+                            <form method="post" action="<?= GIGA_URL ?>">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="catalog-download">
+                                <input type="hidden" name="q" value="<?= h($query) ?>">
+                                <input type="hidden" name="media_id" value="<?= h($mediaId) ?>">
+                                <input type="hidden" name="media_type" value="<?= h($mediaType) ?>">
+                                <input type="hidden" name="sort" value="<?= h($releaseSort) ?>">
+                                <input type="hidden" name="dir" value="<?= h($releaseDirection) ?>">
+                                <input type="hidden" name="target" value="<?= h((string) $release['id']) ?>">
+                                <button aria-label="<?= h('Скачать «' . $release['title'] . '»') ?>">Скачать</button>
+                            </form>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php elseif ($error === ''): ?>
+                <p class="empty">Раздач не найдено.</p>
+            <?php endif; ?>
+        </section>
+    <?php endif; ?>
+<?php elseif ($catalogHits !== []): ?>
+    <section class="catalog-results" aria-label="Результаты поиска">
+        <?php foreach ($catalogHits as $item): ?>
+            <?php
+            $itemUrl = GIGA_URL . '?' . http_build_query([
+                'q' => $query,
+                'media_id' => $item['id'],
+                'media_type' => $item['type'],
+            ]);
+            $meta = [
+                $item['type'] === 'tv' ? 'Сериал' : 'Фильм',
+                (string) $item['year'],
+                $item['original_title'] !== $item['title'] ? $item['original_title'] : '',
+            ];
+            ?>
+            <article class="row result">
+                <div class="film">
+                    <?php if ($item['poster'] !== ''): ?>
+                        <img class="release-poster" src="<?= h($item['poster']) ?>" alt=""
+                             width="144" height="216" loading="lazy" decoding="async">
+                    <?php endif; ?>
+                    <div>
+                        <h2 class="catalog-result-title"><?= h($item['title']) ?></h2>
+                        <span class="secondary metadata"><?= h(implode(' · ', array_filter($meta))) ?></span>
+                        <?php if ($item['synopsis'] !== ''): ?>
+                            <p class="secondary catalog-result-description"><?= h($item['synopsis']) ?></p>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <a class="button" href="<?= h($itemUrl) ?>"
+                   aria-label="<?= h('Раздачи для «' . $item['title'] . '»') ?>">Раздачи</a>
+            </article>
+        <?php endforeach; ?>
+    </section>
+<?php elseif ($query !== '' && $error === '' && !$showPicker): ?>
+    <p class="empty">Фильмы и сериалы не найдены.</p>
 <?php endif; ?>
 <?php endif; ?>
 <?php if ($familyEntry && !$showFamilyLogin): ?>
     <footer>
+        <details class="secondary">
+            <summary>О приложении</summary>
+            <p><a href="https://www.themoviedb.org/"><img src="<?= GIGA_URL ?>?asset=tmdb-logo" width="80" alt="TMDB"></a></p>
+            <p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+        </details>
         <form method="post" action="<?= GIGA_URL ?>">
             <?= csrfField() ?>
             <input type="hidden" name="action" value="family-logout">
@@ -1547,17 +2244,18 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
 <?php endif; ?>
 </main>
 <?php if ($showPicker): ?>
+    <?php $trackerPicker = ($picker['source'] ?? '') === 'catalog' || isset($trackerNames[$picker['source'] ?? '']); ?>
     <div class="picker-backdrop">
         <section class="picker" role="dialog" aria-modal="true" aria-labelledby="picker-heading">
             <div class="picker-head">
                 <div>
-                    <h2 id="picker-heading"><?= $showFileSelection ? 'Выберите эпизоды' : 'Выберите качество' ?></h2>
+                    <h2 id="picker-heading"><?= $trackerPicker ? 'Выберите видеофайлы' : ($showFileSelection ? 'Выберите эпизоды' : 'Выберите качество') ?></h2>
                     <?php if ($picker['title'] !== ''): ?><p class="picker-title secondary"><?= h($picker['title']) ?></p><?php endif; ?>
                 </div>
                 <a class="button quiet picker-cancel"
-                   href="<?= h($showFileSelection ? $backToSearch . (str_contains($backToSearch, '?') ? '&' : '?') .
+                   href="<?= h($showFileSelection && !$trackerPicker ? $backToSearch . (str_contains($backToSearch, '?') ? '&' : '?') .
                        http_build_query(['pick' => $picker['ticket']]) : $backToSearch) ?>"
-                   autofocus><?= $showFileSelection ? 'К качеству' : 'Отмена' ?></a>
+                   autofocus><?= $showFileSelection && !$trackerPicker ? 'К качеству' : 'Отмена' ?></a>
             </div>
             <?php if ($error !== ''): ?><p class="error" role="alert"><?= h($error) ?></p><?php endif; ?>
             <form method="post" action="<?= GIGA_URL ?>">
@@ -1570,7 +2268,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
                     <?php $preview = $picker['preview']; ?>
                     <input type="hidden" name="preview" value="<?= h($preview['nonce']) ?>">
                     <p class="secondary"><?= h(implode(' · ', array_filter([$preview['quality'], $preview['title']]))) ?></p>
-                    <?php if (count($preview['files']) === 1): ?>
+                    <?php if (!$trackerPicker && count($preview['files']) === 1): ?>
                         <p class="secondary">В этой раздаче один файл. Скачать отдельную серию можно, если она лежит отдельным файлом.</p>
                     <?php endif; ?>
                     <div class="episode-list">
