@@ -11,6 +11,8 @@ validate() {
     (cd "$candidate" && sha256sum -c SHA256SUMS)
     "$php" -l "$candidate/giga-transmission.php"
     "$php" -l "$candidate/giga-catalog.php"
+    "$php" -l "$candidate/giga-family-access.php"
+    "$php" -l "$candidate/giga-device-pairing.php"
 }
 
 check_services() {
@@ -108,6 +110,24 @@ case "${1:-}" in
     save-token)
         save_token
         ;;
+    pairing-requests)
+        "$php" -r '
+            require $argv[1];
+            foreach (familyPairPending() as $pair) {
+                echo $pair["code"], PHP_EOL;
+            }
+        ' "$destination/giga-device-pairing.php"
+        ;;
+    approve-device)
+        "$php" -r '
+            require $argv[1];
+            if (!familyPairApprove($argv[2] ?? "")) {
+                fwrite(STDERR, "Действующая заявка с таким кодом не найдена.\n");
+                exit(1);
+            }
+            echo "Устройство подтверждено.\n";
+        ' "$destination/giga-device-pairing.php" "${2:-}"
+        ;;
     activate)
         validate
         check_services
@@ -117,13 +137,15 @@ case "${1:-}" in
             exit 1
         fi
         install_file "$candidate/giga-catalog.php" giga-catalog.php
+        install_file "$candidate/giga-family-access.php" giga-family-access.php
+        install_file "$candidate/giga-device-pairing.php" giga-device-pairing.php
         install_file "$candidate/giga-tmdb-logo.svg" giga-tmdb-logo.svg
         install_file "$candidate/giga-transmission.php" giga-transmission.php
         echo 'Единый поиск включён.'
         ;;
     rollback)
         (cd "$previous" && sha256sum -c SHA256SUMS)
-        for file in giga-transmission.php giga-catalog.php; do
+        for file in giga-transmission.php giga-catalog.php giga-family-access.php giga-device-pairing.php; do
             old="$previous/rutorrent/$file"
             [ -f "$old" ] || continue
             if ! cmp -s "$old" "$destination/$file" && ! cmp -s "$candidate/$file" "$destination/$file"; then
@@ -132,7 +154,7 @@ case "${1:-}" in
             fi
             "$php" -l "$old"
         done
-        for file in giga-transmission.php giga-catalog.php; do
+        for file in giga-transmission.php giga-catalog.php giga-family-access.php giga-device-pairing.php; do
             old="$previous/rutorrent/$file"
             if [ -f "$old" ] && ! cmp -s "$old" "$destination/$file"; then
                 install_file "$old" "$file"
@@ -141,7 +163,7 @@ case "${1:-}" in
         echo 'Предыдущая версия восстановлена.'
         ;;
     *)
-        echo 'Использование: giga-release.sh validate|check|save-token|activate|rollback' >&2
+        echo 'Использование: giga-release.sh validate|check|save-token|pairing-requests|approve-device КОД|activate|rollback' >&2
         exit 2
         ;;
 esac

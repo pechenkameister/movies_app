@@ -7,6 +7,8 @@ define('GIGA_URL', defined('GIGA_FAMILY_ENTRY') ? GIGA_FAMILY_URL : '/rutorrent/
 require_once __DIR__ . '/giga-rutracker.php';
 require_once __DIR__ . '/giga-nnm-posters.php';
 require_once __DIR__ . '/giga-catalog.php';
+require_once __DIR__ . '/giga-family-access.php';
+require_once __DIR__ . '/giga-device-pairing.php';
 const LF_HOME = 'https://www.lostfilm.tv';
 const NNM_HOME = 'https://nnmclub.to';
 const NNM_POSTER_ORIGIN = 'https://nnmstatic.win';
@@ -15,9 +17,10 @@ const GIGA_MOVIES = '/opt/Movies/download';
 const LF_BYTE_LIMIT = 2097152;
 const GIGA_STATE = '/tmp/giga-transmission-sessions';
 const GIGA_SESSION_TTL = 30 * 86400;
-const GIGA_MEDIA_USERS = '/opt/etc/lighttpd/rutorrent_passwd';
 const GIGA_CATALOG_CONFIG = '/opt/etc/giga-catalog.json';
 const TR_RPC_URL = 'http://127.0.0.1:8090/transmission/rpc';
+const TR_LOCAL_RPC_URL = 'http://127.0.0.1:78/app/transmission/rpc';
+const TR_LOCAL_RPC_ENABLED = '/opt/etc/giga-local-transmission.enabled';
 
 final class LostFilmLoginRequired extends RuntimeException {}
 final class TransmissionLoginRequired extends RuntimeException {}
@@ -97,31 +100,12 @@ function familyLoginToken(): string
     return $token;
 }
 
-function checkFamilyLogin(): void
+function verifyFamilyLoginToken(): void
 {
     $token = field($_COOKIE, 'gigafamily_login');
     if (preg_match('/^[a-f0-9]{48}$/D', $token) !== 1 || !hash_equals($token, field($_POST, 'csrf'))) {
         throw new RuntimeException('Форма входа устарела. Попробуйте ещё раз.');
     }
-    $user = field($_POST, 'user');
-    $password = $_POST['password'] ?? '';
-    if ($user === 'media' && is_string($password) && $password !== '' && strlen($password) <= 512) {
-        $file = @fopen(GIGA_MEDIA_USERS, 'rb');
-        if ($file === false) {
-            throw new RuntimeException('На роутере не удалось открыть настройки входа.');
-        }
-        try {
-            while (($line = fgets($file, 2048)) !== false) {
-                [$name, $expected] = array_pad(explode(':', rtrim($line, "\r\n"), 2), 2, '');
-                if ($name === $user && hash_equals($expected, $password)) {
-                    return;
-                }
-            }
-        } finally {
-            fclose($file);
-        }
-    }
-    throw new RuntimeException('Проверьте имя пользователя media и пароль.');
 }
 
 function lostFilmUrl(string $target): string
@@ -906,11 +890,24 @@ function catalogTorrentBytes(array $release): ?string
     return null;
 }
 
+function transmissionUsesLocalRpc(): bool
+{
+    global $gigaSession;
+    return GIGA_URL === GIGA_FAMILY_URL && !empty($gigaSession['family_access']) && is_file(TR_LOCAL_RPC_ENABLED);
+}
+
+function transmissionAvailable(): bool
+{
+    global $gigaSession;
+    return GIGA_URL === GIGA_FAMILY_URL ? transmissionUsesLocalRpc() : !empty($gigaSession['transmission']);
+}
+
 function transmissionRpc(string $method, array $arguments = []): array
 {
     global $gigaSession;
+    $local = transmissionUsesLocalRpc();
     [$user, $password] = $gigaSession['transmission'] ?? ['', ''];
-    if ($user === '' || $password === '') {
+    if (!$local && (GIGA_URL === GIGA_FAMILY_URL || $user === '' || $password === '')) {
         throw new TransmissionLoginRequired('Войдите в Transmission под учётной записью Netcraze.');
     }
     $payload = json_encode(['method' => $method, 'arguments' => (object) $arguments], JSON_THROW_ON_ERROR);
@@ -922,15 +919,13 @@ function transmissionRpc(string $method, array $arguments = []): array
         if ($sessionId !== '') {
             $headers[] = 'X-Transmission-Session-Id: ' . $sessionId;
         }
-        $handle = curl_init(TR_RPC_URL);
+        $handle = curl_init($local ? TR_LOCAL_RPC_URL : TR_RPC_URL);
         curl_setopt_array($handle, [
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_PROXY => '',
             CURLOPT_CONNECTTIMEOUT => 3,
             CURLOPT_TIMEOUT => 12,
-            CURLOPT_HTTPAUTH => CURLAUTH_BASIC,
-            CURLOPT_USERPWD => $user . ':' . $password,
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $payload,
             CURLOPT_HTTPHEADER => $headers,
@@ -948,11 +943,18 @@ function transmissionRpc(string $method, array $arguments = []): array
                 return strlen($piece);
             },
         ]);
+        if (!$local) {
+            curl_setopt($handle, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
+            curl_setopt($handle, CURLOPT_USERPWD, $user . ':' . $password);
+        }
         $ok = curl_exec($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_HTTP_CODE);
         curl_close($handle);
         if ($status === 401 || $status === 403) {
             unset($gigaSession['transmission'], $gigaSession['transmission_id']);
+            if ($local) {
+                throw new RuntimeException('Transmission отклонил внутреннее подключение на Giga.');
+            }
             throw new TransmissionLoginRequired('Transmission не принял вход. Проверьте пароль и право «BitTorrent-клиент» в Netcraze.');
         }
         if ($status === 409 && $nextSessionId !== '') {
@@ -1262,20 +1264,44 @@ $stage = 'открытие страницы';
 try {
     $isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
     $action = $isPost ? field($_POST, 'action') : '';
-    if ($familyEntry && $action === 'family-login') {
-        checkFamilyLogin();
+    if ($familyEntry && $action === 'family-pair-request') {
+        verifyFamilyLoginToken();
+        familyPairRequest();
+        header('Location: ' . GIGA_URL, true, 303);
+        exit;
+    }
+    if ($familyEntry && $action === 'family-pair-claim') {
+        verifyFamilyLoginToken();
+        if (!familyPairClaim('rememberFamilyDevice')) {
+            throw new RuntimeException('Устройство ещё не подтверждено или срок кода истёк.');
+        }
         startGigaSession('');
         $gigaSession['family_access'] = true;
+        $gigaSession['family_device'] = true;
         gigaCookie('gigafamily_login', '', time() - 3600);
         header('Location: ' . GIGA_URL, true, 303);
         exit;
     }
     $id = currentGigaSessionId();
-    if (!$familyEntry || $id !== '') {
+    $asset = field($_GET, 'asset');
+    $devicePresented = $familyEntry && familyDevicePresented();
+    if (!$familyEntry || $id !== '' || ($devicePresented && familyDeviceValid())) {
         startGigaSession($id, $action !== 'family-logout');
     }
+    if ($familyEntry) {
+        if ($devicePresented || !empty($gigaSession['family_device'])) {
+            if ($devicePresented && familyDeviceValid()) {
+                $gigaSession['family_access'] = true;
+                $gigaSession['family_device'] = true;
+            } else {
+                $gigaSession = [];
+            }
+        } elseif (!empty($gigaSession['family_access']) && $asset === '' && $action !== 'family-logout' &&
+            rememberFamilyDevice()) {
+            $gigaSession['family_device'] = true;
+        }
+    }
     $showFamilyLogin = $familyEntry && empty($gigaSession['family_access']);
-    $asset = field($_GET, 'asset');
     if ($asset === 'tmdb-logo' || ($familyEntry && $asset === 'header')) {
         if ($showFamilyLogin) {
             http_response_code(404);
@@ -1288,6 +1314,9 @@ try {
     }
     if ($showFamilyLogin) {
         throw new FamilyLoginRequired();
+    }
+    if ($familyEntry && isset($gigaSession['transmission'])) {
+        unset($gigaSession['transmission'], $gigaSession['transmission_id']);
     }
     if ($isPost) {
         if (!hash_equals($gigaSession['csrf'], field($_POST, 'csrf'))) {
@@ -1309,6 +1338,7 @@ try {
         $section = isset($sections[$returnSection]) ? $returnSection : 'search';
         if ($familyEntry && $action === 'family-logout') {
             clearTorrentPreview($gigaSession['release_picker'] ?? null);
+            forgetFamilyDevice();
             $gigaSession = [];
             gigaCookie(gigaSessionCookie(), '', time() - 3600);
             header('Location: ' . GIGA_URL, true, 303);
@@ -1364,12 +1394,17 @@ try {
             $notice = 'Вы вошли в LostFilm.';
         } elseif ($action === 'connect') {
             $stage = 'подключение к Transmission';
-            $showTransmission = true;
-            transmissionConnect(
-                field($_POST, 'user'),
-                is_string($_POST['password'] ?? null) ? $_POST['password'] : '',
-                field($_POST, 'move_incomplete') === '1'
-            );
+            if ($familyEntry && !transmissionUsesLocalRpc()) {
+                throw new TransmissionLoginRequired();
+            }
+            if (!$familyEntry) {
+                $showTransmission = true;
+                transmissionConnect(
+                    field($_POST, 'user'),
+                    is_string($_POST['password'] ?? null) ? $_POST['password'] : '',
+                    field($_POST, 'move_incomplete') === '1'
+                );
+            }
             $showTransmission = false;
             $notice = 'Transmission подключён.';
         } elseif ($action === 'catalog-download' || $action === 'catalog-download-whole') {
@@ -1378,7 +1413,7 @@ try {
             if ($mediaId === '' || preg_match('/^[a-f0-9]{40}$/D', $target) !== 1) {
                 throw new RuntimeException('Выберите раздачу из карточки фильма или сериала.');
             }
-            if (empty($gigaSession['transmission'])) {
+            if (!transmissionAvailable()) {
                 throw new TransmissionLoginRequired('Подключите Transmission и выберите раздачу снова.');
             }
             $bundle = catalogTitleCached($mediaType, $mediaId);
@@ -1480,7 +1515,7 @@ try {
             $fileCount = count($files);
             clearTorrentPreview($gigaSession['release_picker'] ?? null);
             unset($gigaSession['release_picker']);
-            if (count($videoFiles) > 1 || empty($gigaSession['transmission'])) {
+            if (count($videoFiles) > 1 || !transmissionAvailable()) {
                 $picker = [
                     'ticket' => bin2hex(random_bytes(16)),
                     'expires' => time() + 900,
@@ -1497,7 +1532,7 @@ try {
                 $gigaSession['release_picker'] = $picker;
                 $showFileSelection = true;
                 $torrent = null;
-                if (empty($gigaSession['transmission'])) {
+                if (!transmissionAvailable()) {
                     throw new TransmissionLoginRequired();
                 }
             } elseif ($fileCount > 1) {
@@ -1543,7 +1578,7 @@ try {
             throw new RuntimeException('Неизвестное действие.');
         }
         if ($torrent !== null) {
-            if (empty($gigaSession['transmission'])) {
+            if (!transmissionAvailable()) {
                 throw new TransmissionLoginRequired();
             }
             $stage = 'добавление в Transmission';
@@ -1611,15 +1646,15 @@ try {
         }
         if ($section === 'downloads') {
             $stage = 'чтение списка Transmission';
-            if (empty($gigaSession['transmission'])) {
-                $showTransmission = true;
+            if (!transmissionAvailable()) {
+                throw new TransmissionLoginRequired();
             } elseif ($confirmation === null) {
                 $torrents = transmissionTorrents();
             }
         } elseif ($section === 'files') {
             $stage = 'чтение видео с диска';
-            if (empty($gigaSession['transmission'])) {
-                $showTransmission = true;
+            if (!transmissionAvailable()) {
+                throw new TransmissionLoginRequired();
             } elseif ($confirmation === null) {
                 $videos = localVideos();
             }
@@ -1672,8 +1707,8 @@ try {
         }
     }
 } catch (TransmissionLoginRequired $exception) {
-    $showTransmission = true;
-    $error = $exception->getMessage();
+    $showTransmission = !$familyEntry;
+    $error = $familyEntry ? 'Локальное подключение Transmission нужно настроить на Giga.' : $exception->getMessage();
 } catch (RuntimeException $exception) {
     $error = $exception->getMessage();
 } catch (Throwable $exception) {
@@ -1706,6 +1741,7 @@ $trackerName = $trackerNames[$source] ?? '';
 $trackerHome = $trackerHomes[$source] ?? '';
 $trackerDownload = $source === 'rutracker' ? 'rutracker-download' : 'nnm-download';
 $headerPhoto = $familyEntry ? ($showFamilyLogin ? GIGA_ICON : GIGA_URL . '?asset=header') : '/rutorrent/giga-family-cat.jpg';
+$familyPairing = $showFamilyLogin ? familyPairStatus() : null;
 $familyCsrf = $showFamilyLogin ? familyLoginToken() : '';
 ?>
 <!doctype html>
@@ -1945,13 +1981,18 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
 <?php if ($error !== '' && !$showPicker): ?><p class="error" role="alert"><?= h($error) ?></p><?php endif; ?>
 <?php if ($showFamilyLogin): ?>
 <form class="login family-login" method="post" action="<?= GIGA_URL ?>">
-    <h2>Вход в семейную медиатеку</h2>
-    <p class="secondary">Вход сохраняется на этом устройстве на 30 дней.</p>
-    <input type="hidden" name="action" value="family-login">
+    <h2>Подключить это устройство</h2>
     <input type="hidden" name="csrf" value="<?= h($familyCsrf) ?>">
-    <label>Имя пользователя <input name="user" value="media" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-    <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
-    <button>Войти</button>
+    <?php if ($familyPairing !== null): ?>
+        <p>Код устройства <strong><?= h((string) $familyPairing['code']) ?></strong></p>
+        <p class="secondary">После подтверждения кода на Giga нажмите кнопку ниже.</p>
+        <input type="hidden" name="action" value="family-pair-claim">
+        <button>Проверить подключение</button>
+    <?php else: ?>
+        <p class="secondary">Подтвердите устройство один раз, чтобы открывать семейную медиатеку.</p>
+        <input type="hidden" name="action" value="family-pair-request">
+        <button>Подключить устройство</button>
+    <?php endif; ?>
 </form>
 <?php elseif ($showTransmission): ?>
 <form class="login" method="post" action="<?= GIGA_URL ?>">
