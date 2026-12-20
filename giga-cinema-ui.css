@@ -131,13 +131,18 @@ main {
     box-shadow: inset 0 1px #ffffff20, 0 3px 8px #00000024;
 }
 
-.search > input[type="search"],
+.search > .cinema-search-field,
 .search > button {
     grid-row: 2;
 }
 
-.search > input[type="search"] {
+.cinema-search-field {
+    position: relative;
     grid-column: 1;
+    min-width: 0;
+}
+
+.cinema-search-field input {
     min-height: 48px;
     padding-inline: 34px 11px;
     border-color: #ffffff24;
@@ -146,8 +151,39 @@ main {
     font-size: 16px;
 }
 
-.search > input[type="search"]::placeholder {
+.cinema-search-field input::placeholder {
     color: #a7b6c8;
+}
+
+.cinema-search-field:has(.cinema-search-clear:not([hidden])) input {
+    padding-inline-end: 48px;
+}
+
+.cinema-search-field[data-clear-ready] input::-webkit-search-cancel-button {
+    display: none;
+}
+
+.cinema-search-clear {
+    position: absolute;
+    inset-inline-end: 3px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: #afc1d3;
+    font-size: 24px;
+    line-height: 1;
+}
+
+.cinema-search-clear[hidden] {
+    display: none;
+}
+
+.cinema-search-clear:active {
+    background: #ffffff12;
 }
 
 .search > button {
@@ -317,5 +353,447 @@ main {
 
     .source span::after {
         display: none;
+    }
+}
+
+.cinema-poster-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(10px, 2.8vw, 18px);
+}
+
+.cinema-poster-card {
+    display: grid;
+    grid-template-rows: auto auto 1fr;
+    align-items: start;
+    justify-content: stretch;
+    gap: 5px;
+    min-width: 0;
+    padding: 6px 6px 11px;
+    border: 1px solid #ffffff20;
+    border-radius: 18px;
+    background: linear-gradient(155deg, #253341, #19252f);
+    box-shadow: inset 0 1px #ffffff10, 0 6px 18px #050a1238;
+    color: var(--text);
+    text-align: start;
+    text-decoration: none;
+    white-space: normal;
+}
+
+.cinema-poster-card:focus-visible {
+    outline-offset: 3px;
+}
+
+.cinema-poster-card:active {
+    border-color: #b7d9ef80;
+    background: #293d4d;
+}
+
+.cinema-poster-art {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    aspect-ratio: 2 / 3;
+    overflow: hidden;
+    border: 1px solid #ffffff17;
+    border-radius: 12px;
+    background: radial-gradient(ellipse at 38% 23%, #496358, transparent 67%),
+        linear-gradient(145deg, #283b47, #141f2a);
+    color: #d3e2dd;
+    text-align: center;
+}
+
+.cinema-poster-art img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.cinema-poster-title,
+.cinema-poster-meta {
+    margin: 0;
+    padding-inline: 5px;
+    overflow-wrap: anywhere;
+}
+
+.cinema-poster-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    min-height: 2.5em;
+    overflow: hidden;
+    color: var(--text);
+    font-size: clamp(14px, 3.8vw, 17px);
+    font-weight: 720;
+    line-height: 1.25;
+}
+
+.cinema-poster-meta,
+.cinema-card-status {
+    color: #bac9d4;
+    font-size: 13px;
+    font-weight: 550;
+    line-height: 1.3;
+}
+
+.cinema-card-status {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+html:has(.cinema-sheet[open]),
+body:has(.cinema-sheet[open]) {
+    overflow: hidden;
+}
+
+.cinema-sheet {
+    position: fixed;
+    inset: 0;
+    width: min(660px, calc(100% - 40px));
+    max-width: none;
+    max-height: calc(100vh - 40px);
+    max-height: calc(100dvh - 40px);
+    margin: auto;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid #8da7b845;
+    border-radius: 27px;
+    background: radial-gradient(ellipse at 12% 0, #354b4566, transparent 330px), #1b2834;
+    box-shadow: 0 20px 70px #030910ac, inset 0 1px #ffffff16;
+    color: var(--text);
+}
+
+.cinema-sheet[open] {
+    display: flex;
+}
+
+.cinema-sheet::backdrop {
+    background: #080f18b8;
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    .cinema-sheet::backdrop {
+        -webkit-backdrop-filter: blur(7px);
+        backdrop-filter: blur(7px);
+    }
+}
+
+.cinema-sheet-frame {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-height: 0;
+    max-height: inherit;
+}
+
+.cinema-sheet-handle {
+    display: none;
+}
+
+.cinema-sheet[data-dragging] {
+    animation: none;
+    transition: none;
+}
+
+.cinema-sheet-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    padding: 15px 20px;
+    border-bottom: 1px solid #ffffff1c;
+}
+
+.cinema-sheet-head > * {
+    min-width: 0;
+}
+
+.cinema-sheet-head h2 {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-size: clamp(19px, 5vw, 24px);
+    line-height: 1.2;
+}
+
+.cinema-sheet-close {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 7px 12px;
+    border: 1px solid #bfdef333;
+    border-radius: 14px;
+    background: #314455;
+    color: var(--text);
+    font-size: 14px;
+}
+
+.cinema-sheet-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    padding: 17px 20px 24px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.cinema-sheet-content {
+    min-width: 0;
+}
+
+.cinema-sheet-content .catalog-detail {
+    margin-top: 0;
+}
+
+.cinema-sheet-content .catalog-releases {
+    margin-bottom: 0;
+}
+
+.cinema-sheet-content .picker-backdrop {
+    position: static;
+    display: block;
+    padding: 0;
+    background: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
+
+.cinema-sheet-content .picker {
+    width: auto;
+    max-height: none;
+    padding: 0;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.cinema-sheet-steps {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-block: 0 12px;
+}
+
+@media (hover: hover) {
+    .cinema-poster-card:hover,
+    .cinema-sheet-close:hover {
+        border-color: #b7d9ef80;
+        background: #293d4d;
+    }
+}
+
+@media (max-width: 540px) {
+    .cinema-poster-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .cinema-sheet {
+        inset: auto 0 0;
+        width: 100%;
+        max-height: calc(100vh - max(14px, env(safe-area-inset-top)));
+        max-height: calc(100dvh - max(14px, env(safe-area-inset-top)));
+        margin: 0;
+        border-width: 1px 0 0;
+        border-radius: 26px 26px 0 0;
+    }
+
+    .cinema-sheet {
+        translate: 0 var(--cinema-sheet-drag, 0px);
+    }
+
+    .cinema-sheet-handle {
+        display: grid;
+        place-items: center;
+        flex: none;
+        height: 28px;
+        touch-action: none;
+        cursor: grab;
+        user-select: none;
+    }
+
+    .cinema-sheet-handle::before {
+        width: 32px;
+        height: 4px;
+        border-radius: 9px;
+        background: #d8e6e861;
+        content: "";
+    }
+
+    .cinema-sheet-head {
+        padding: 7px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+    }
+
+    .cinema-sheet-body {
+        padding: 14px max(16px, env(safe-area-inset-right))
+            max(24px, calc(env(safe-area-inset-bottom) + 10px)) max(16px, env(safe-area-inset-left));
+    }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .cinema-sheet:not([data-dragging]) {
+        transition: translate 160ms ease-out;
+    }
+
+    .cinema-sheet[open] {
+        animation: cinema-sheet-in 180ms ease-out;
+    }
+
+    @keyframes cinema-sheet-in {
+        from {
+            opacity: 0;
+            transform: translateY(9px);
+        }
+    }
+}
+
+.job.cinema-download {
+    --download-progress: #93afc2;
+    --download-progress-end: #6f899e;
+    margin-bottom: 10px;
+    padding: clamp(12px, 3.2vw, 18px);
+    border: 1px solid #ffffff20;
+    border-radius: 20px;
+    background: linear-gradient(150deg, #222e3d, #192631);
+    box-shadow: inset 0 1px #ffffff0c, 0 5px 16px #00000022;
+}
+
+.cinema-download[data-download-state="active"] {
+    --download-progress: #b7e5ff;
+    --download-progress-end: #76c3f1;
+    border-color: #9ed5f54d;
+    background: radial-gradient(ellipse at 100% 0, #33536b70, transparent 72%),
+        linear-gradient(150deg, #253543, #192631);
+}
+
+.cinema-download[data-download-state="paused"] {
+    --download-progress: #ead2aa;
+    --download-progress-end: #ba9b69;
+}
+
+.cinema-download[data-download-state="done"] {
+    --download-progress: #bdddc5;
+    padding-block: 11px;
+}
+
+.cinema-download-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 8px;
+}
+
+.cinema-download-heading strong {
+    display: block;
+    color: var(--text);
+    font-size: clamp(15px, 4vw, 17px);
+    line-height: 1.28;
+}
+
+.cinema-download-heading .secondary {
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.cinema-download-percent {
+    align-self: start;
+    padding: 3px 8px;
+    border: 1px solid #c5dbed24;
+    border-radius: 9px;
+    background: #101b28a8;
+    color: var(--download-progress);
+    font-size: clamp(13px, 3.8vw, 16px);
+    font-variant-numeric: tabular-nums;
+    font-weight: 720;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.cinema-download-status {
+    display: grid;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.cinema-download-status[hidden],
+.cinema-download[data-download-state="done"] .cinema-download-status {
+    display: none;
+}
+
+.cinema-download-track {
+    height: 8px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: #101a26;
+    box-shadow: inset 0 0 0 1px #c5dbed29;
+}
+
+.cinema-download-track [data-download-fill] {
+    display: block;
+    max-width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--download-progress-end), var(--download-progress));
+}
+
+.cinema-download-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin: 0;
+}
+
+.cinema-download-metrics > div {
+    min-width: 0;
+    padding: 7px clamp(6px, 2vw, 11px);
+    border: 1px solid #c5dbed1a;
+    border-radius: 11px;
+    background: #111d28b8;
+}
+
+.cinema-download-metrics dt {
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.25;
+}
+
+.cinema-download-metrics dd {
+    margin: 3px 0 0;
+    overflow-wrap: anywhere;
+    color: var(--text);
+    font-size: clamp(13px, 3.65vw, 16px);
+    font-variant-numeric: tabular-nums;
+    font-weight: 680;
+    line-height: 1.25;
+}
+
+.cinema-download .actions form {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.cinema-download .actions button {
+    min-height: 44px;
+    padding-inline: clamp(9px, 2.7vw, 13px);
+    border: 1px solid #c5dbed27;
+    border-radius: 12px;
+    background: #263745;
+}
+
+.cinema-download[data-download-state="done"] .actions {
+    margin-top: 8px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .cinema-download-track [data-download-fill] {
+        transition: width 320ms ease-out;
     }
 }

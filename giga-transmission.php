@@ -4,18 +4,35 @@ declare(strict_types=1);
 const GIGA_FAMILY_URL = '/giga-family.php';
 const GIGA_ICON = '/giga-family-icon.png';
 define('GIGA_URL', defined('GIGA_FAMILY_ENTRY') ? GIGA_FAMILY_URL : '/rutorrent/giga-transmission.php');
+// The local TLS gateway is the only supported native entry point. Never trust
+// Forwarded/X-Forwarded-For to turn an ordinary HTTP client into the gateway.
+define('GIGA_NATIVE', isset($_SERVER['HTTP_X_GIGA_NATIVE']));
+if (GIGA_NATIVE && (GIGA_URL !== GIGA_FAMILY_URL || $_SERVER['HTTP_X_GIGA_NATIVE'] !== '3' ||
+        ($_SERVER['REMOTE_ADDR'] ?? '') !== '127.0.0.1')) {
+    http_response_code(403);
+    header('Cache-Control: no-store');
+    exit;
+}
+define('GIGA_FAMILY_LOGIN_COOKIE', GIGA_NATIVE ? 'giganative_login' : 'gigafamily_login');
 require_once __DIR__ . '/giga-rutracker.php';
 require_once __DIR__ . '/giga-nnm-posters.php';
 require_once __DIR__ . '/giga-catalog.php';
 require_once __DIR__ . '/giga-family-access.php';
 require_once __DIR__ . '/giga-device-pairing.php';
+// Fail closed if only part of the controller has been updated.
+if (GIGA_NATIVE && (GIGA_FAMILY_DEVICE_COOKIE !== 'giganative_device' || GIGA_FAMILY_PAIR_COOKIE !== 'giganative_pair')) {
+    http_response_code(503);
+    header('Cache-Control: no-store');
+    exit;
+}
 const LF_HOME = 'https://www.lostfilm.tv';
 const NNM_HOME = 'https://nnmclub.to';
 const NNM_POSTER_ORIGIN = 'https://nnmstatic.win';
 const GIGA_DOWNLOADS = '/opt/Incoming';
-const GIGA_MOVIES = '/opt/Movies/download';
+const GIGA_MEDIA_LINK = '/opt/giga-media';
+define('GIGA_MOVIES', is_link(GIGA_MEDIA_LINK) ? GIGA_MEDIA_LINK : '/opt/Movies/download');
 const LF_BYTE_LIMIT = 2097152;
-const GIGA_STATE = '/tmp/giga-transmission-sessions';
+define('GIGA_STATE', GIGA_NATIVE ? '/tmp/giga-native-sessions' : '/tmp/giga-transmission-sessions');
 const GIGA_SESSION_TTL = 30 * 86400;
 const GIGA_CATALOG_CONFIG = '/opt/etc/giga-catalog.json';
 const TR_RPC_URL = 'http://127.0.0.1:8090/transmission/rpc';
@@ -41,7 +58,7 @@ function gigaCookie(string $name, string $value, int $expires): void
     setcookie($name, $value, [
         'expires' => $expires,
         'path' => GIGA_URL,
-        'secure' => !in_array(strtolower($_SERVER['HTTPS'] ?? ''), ['', 'off', '0'], true),
+        'secure' => GIGA_NATIVE || !in_array(strtolower($_SERVER['HTTPS'] ?? ''), ['', 'off', '0'], true),
         'httponly' => true,
         'samesite' => 'Strict',
     ]);
@@ -49,7 +66,7 @@ function gigaCookie(string $name, string $value, int $expires): void
 
 function gigaSessionCookie(): string
 {
-    return GIGA_URL === GIGA_FAMILY_URL ? 'gigafamily' : 'gigatransmission';
+    return GIGA_NATIVE ? 'giganative' : (GIGA_URL === GIGA_FAMILY_URL ? 'gigafamily' : 'gigatransmission');
 }
 
 function currentGigaSessionId(): string
@@ -69,7 +86,12 @@ function startGigaSession(string $id, bool $refreshCookie = true): void
     if ($id === '') {
         $id = bin2hex(random_bytes(24));
     }
-    $file = @fopen(GIGA_STATE . '/' . $id, 'c+b');
+    $mask = umask(0077);
+    try {
+        $file = @fopen(GIGA_STATE . '/' . $id, 'c+b');
+    } finally {
+        umask($mask);
+    }
     if ($file === false || !flock($file, LOCK_EX)) {
         throw new RuntimeException('Роутер не смог открыть сеанс.');
     }
@@ -92,17 +114,17 @@ function startGigaSession(string $id, bool $refreshCookie = true): void
 
 function familyLoginToken(): string
 {
-    $token = field($_COOKIE, 'gigafamily_login');
+    $token = field($_COOKIE, GIGA_FAMILY_LOGIN_COOKIE);
     if (preg_match('/^[a-f0-9]{48}$/D', $token) !== 1) {
         $token = bin2hex(random_bytes(24));
-        gigaCookie('gigafamily_login', $token, time() + 600);
+        gigaCookie(GIGA_FAMILY_LOGIN_COOKIE, $token, time() + 600);
     }
     return $token;
 }
 
 function verifyFamilyLoginToken(): void
 {
-    $token = field($_COOKIE, 'gigafamily_login');
+    $token = field($_COOKIE, GIGA_FAMILY_LOGIN_COOKIE);
     if (preg_match('/^[a-f0-9]{48}$/D', $token) !== 1 || !hash_equals($token, field($_POST, 'csrf'))) {
         throw new RuntimeException('Форма входа устарела. Попробуйте ещё раз.');
     }
@@ -986,7 +1008,7 @@ function transmissionConnect(string $user, string $password, bool $moveIncomplet
     unset($gigaSession['transmission_id']);
     try {
         $settings = transmissionRpc('session-get');
-        if ($moveIncomplete) {
+        if ($moveIncomplete && GIGA_MOVIES !== GIGA_MEDIA_LINK) {
             $incoming = realpath(GIGA_DOWNLOADS);
             if ($incoming === false || !is_dir($incoming)) {
                 throw new RuntimeException('На USB-диске не найдена папка Incoming.');
@@ -1006,7 +1028,7 @@ function queueOnGiga(string $payload, array $selected = [], int $fileCount = 0, 
 {
     $movies = realpath(GIGA_MOVIES);
     if ($movies === false || !is_dir($movies)) {
-        throw new RuntimeException('На USB-диске не найдена папка Movies/download.');
+        throw new RuntimeException('Папка с фильмами недоступна. Проверьте подключение USB-диска.');
     }
     $arguments = [
         $magnet ? 'filename' : 'metainfo' => $magnet ? $payload : base64_encode($payload),
@@ -1081,15 +1103,15 @@ function inDirectory(string $path, string $directory): bool
 
 function torrentDataCanBeDeleted(array $torrent): bool
 {
-    if ((float) ($torrent['percentDone'] ?? 0) < 1) {
-        return false;
-    }
     return inDirectory((string) ($torrent['downloadDir'] ?? ''), GIGA_MOVIES);
 }
 
 function transmissionTorrents(array $ids = []): array
 {
-    $args = ['fields' => ['hashString', 'name', 'status', 'percentDone', 'totalSize', 'sizeWhenDone', 'rateDownload', 'downloadDir']];
+    $args = ['fields' => [
+        'hashString', 'name', 'status', 'percentDone', 'totalSize', 'sizeWhenDone', 'rateDownload',
+        'downloadDir', 'leftUntilDone', 'eta', 'metadataPercentComplete',
+    ]];
     if ($ids !== []) {
         $args['ids'] = $ids;
     }
@@ -1102,7 +1124,7 @@ function videoFile(string $relative): string
     if ($root === false || $relative === '' || strlen($relative) > 3500 ||
         preg_match('/[\x00-\x1f\x7f]/', $relative) ||
         preg_match('/\.(mkv|mp4|avi|mov|m4v|mpg|mpeg|ts|m2ts|webm|wmv)$/iD', $relative) !== 1) {
-        throw new RuntimeException('Видео в Movies/download не найдено.');
+        throw new RuntimeException('Видео в папке с фильмами не найдено.');
     }
     $path = $root;
     foreach (explode('/', $relative) as $part) {
@@ -1115,7 +1137,7 @@ function videoFile(string $relative): string
         }
     }
     if (!is_file($path) || !inDirectory($path, GIGA_MOVIES)) {
-        throw new RuntimeException('Видео в Movies/download не найдено.');
+        throw new RuntimeException('Видео в папке с фильмами не найдено.');
     }
     return $path;
 }
@@ -1148,7 +1170,7 @@ function checkDetachedVideo(string $path): void
         }
         foreach ($torrent['files'] ?? [] as $file) {
             if (realpath($directory . '/' . ($file['name'] ?? '')) === $path) {
-                throw new RuntimeException('Это видео входит в раздачу. Откройте «Загрузки» и выберите «Удалить с диска».');
+                throw new RuntimeException('Это видео входит в раздачу. Откройте «Загрузки» и выберите «Удалить загрузку».');
             }
         }
     }
@@ -1179,8 +1201,18 @@ function prepareRemoval(string $kind, string $target): array
     if ($torrent === null) {
         throw new RuntimeException('Раздача уже убрана из Transmission.');
     }
-    if ($kind === 'torrent-data' && !torrentDataCanBeDeleted($torrent)) {
-        throw new RuntimeException('Удаление файлов доступно для завершённых раздач в Movies/download.');
+    if ($kind === 'torrent-data') {
+        if (!torrentDataCanBeDeleted($torrent)) {
+            throw new RuntimeException('Удалять файлы через приложение можно в папке с фильмами.');
+        }
+        if ((float) ($torrent['percentDone'] ?? 0) < 1) {
+            $settings = transmissionRpc('session-get');
+            $incoming = (string) ($settings['incomplete-dir'] ?? '');
+            if (!empty($settings['incomplete-dir-enabled']) && !inDirectory($incoming, GIGA_MOVIES) &&
+                (GIGA_MOVIES === GIGA_MEDIA_LINK || !inDirectory($incoming, GIGA_DOWNLOADS))) {
+                throw new RuntimeException('Незавершённые файлы находятся вне папок кинотеатра.');
+            }
+        }
     }
     return [$kind, $hash, (string) $torrent['name'], ''];
 }
@@ -1201,7 +1233,7 @@ function finishRemoval(array $confirmation): string
     }
     prepareRemoval($kind, $target);
     transmissionRpc('torrent-remove', ['ids' => [$target], 'delete-local-data' => $kind === 'torrent-data']);
-    return $kind === 'torrent-data' ? 'Раздача и её файлы удалены.' : 'Раздача убрана из Transmission. Файлы остались на диске.';
+    return $kind === 'torrent-data' ? 'Загрузка и её файлы удалены.' : 'Раздача убрана из списка. Файлы остались на диске.';
 }
 
 function readableBytes(int $bytes): string
@@ -1217,15 +1249,125 @@ function csrfField(): string
     return '<input type="hidden" name="csrf" value="' . h($gigaSession['csrf']) . '">';
 }
 
+function readableDownloadRate(int $bytes): string
+{
+    return $bytes >= 1048576
+        ? number_format($bytes / 1048576, 1, ',', ' ') . ' МБ/с'
+        : max(1, (int) round($bytes / 1024)) . ' КБ/с';
+}
+
+function readableDownloadEta(int $seconds): string
+{
+    if ($seconds < 60) {
+        return 'Меньше минуты';
+    }
+    $minutes = (int) ceil($seconds / 60);
+    if ($minutes < 60) {
+        return '≈ ' . $minutes . ' мин';
+    }
+    $hours = intdiv($minutes, 60);
+    if ($hours >= 24) {
+        return '≈ ' . (int) ceil($hours / 24) . ' дн.';
+    }
+    $remaining = $minutes % 60;
+    return '≈ ' . $hours . ' ч' . ($remaining === 0 ? '' : ' ' . $remaining . ' мин');
+}
+
+function downloadCard(array $torrent): array
+{
+    $progress = max(0, min(100, floor((float) ($torrent['percentDone'] ?? 0) * 1000) / 10));
+    $status = (int) ($torrent['status'] ?? 0);
+    $done = $progress >= 100;
+    $metadata = (float) ($torrent['metadataPercentComplete'] ?? 1) >= 1;
+    $rate = max(0, (int) ($torrent['rateDownload'] ?? 0));
+    $eta = (int) ($torrent['eta'] ?? -1);
+    $total = max(0, (int) ($torrent['sizeWhenDone'] ?? $torrent['totalSize'] ?? 0));
+    $left = $torrent['leftUntilDone'] ?? null;
+    $state = $done ? 'done' : match ($status) {
+        4 => $metadata ? 'active' : 'waiting', 1, 2, 3 => 'waiting', default => 'paused',
+    };
+    $label = $done ? 'Готово' : match ($status) {
+        4 => $metadata ? 'Скачивается' : 'Получает данные раздачи',
+        3 => 'В очереди', 1, 2 => 'Проверяется', default => 'Приостановлено',
+    };
+    return [
+        'id' => (string) ($torrent['hashString'] ?? ''),
+        'name' => (string) ($torrent['name'] ?? 'Раздача'),
+        'progress' => $progress,
+        'percent' => number_format($progress, fmod($progress, 1) === 0.0 ? 0 : 1, ',', '') . '%',
+        'label' => $label,
+        'state' => $state,
+        'active' => !$done && in_array($status, [1, 2, 3, 4], true),
+        'size' => $metadata && $total > 0 ? readableBytes($total) : '—',
+        'speed' => $state === 'active' ? ($rate > 0 ? readableDownloadRate($rate) : '0 КБ/с') : '—',
+        'left' => $metadata && is_numeric($left) && $left >= 0 ? readableBytes((int) $left) : '—',
+        'eta' => $state === 'active' ? ($rate > 0 && $eta >= 0 ? readableDownloadEta($eta) : 'Уточняется') : '—',
+        'canDelete' => torrentDataCanBeDeleted($torrent),
+    ];
+}
+
+function renderDownloadList(array $torrents, bool $showEmpty = true): string
+{
+    ob_start();
+    ?>
+    <?php foreach ($torrents as $torrent): ?>
+        <?php $card = downloadCard($torrent); ?>
+        <article class="job cinema-download" data-download-id="<?= h($card['id']) ?>" data-download-state="<?= h($card['state']) ?>"<?= $card['active'] ? ' data-active-download' : '' ?>>
+            <div class="cinema-download-heading">
+                <div>
+                    <strong data-download-name><?= h($card['name']) ?></strong>
+                    <span class="secondary"><span data-download-label><?= h($card['label']) ?></span><span data-download-size<?= $card['size'] === '—' ? ' hidden' : '' ?>> · <?= h($card['size']) ?></span></span>
+                </div>
+                <span class="cinema-download-percent" data-download-percent><?= h($card['percent']) ?></span>
+            </div>
+            <div class="cinema-download-status" data-download-metrics<?= $card['state'] === 'done' ? ' hidden' : '' ?>>
+                <div class="cinema-download-track" role="progressbar" aria-label="Ход загрузки"
+                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?= $card['progress'] ?>">
+                    <span data-download-fill style="width:<?= $card['progress'] ?>%"></span>
+                </div>
+                <dl class="cinema-download-metrics">
+                    <div><dt>Скорость</dt><dd data-download-speed><?= h($card['speed']) ?></dd></div>
+                    <div><dt>Осталось</dt><dd data-download-left><?= h($card['left']) ?></dd></div>
+                    <div><dt>До конца</dt><dd data-download-eta><?= h($card['eta']) ?></dd></div>
+                </dl>
+            </div>
+            <div class="actions">
+                <?php foreach (['torrent-data' => 'Удалить загрузку', 'torrent' => 'Убрать из списка'] as $kind => $label): ?>
+                    <?php $delete = $kind === 'torrent-data'; ?>
+                    <?php $visible = $delete ? $card['canDelete'] : (!$card['canDelete'] || $card['state'] === 'done'); ?>
+                    <form method="post" action="<?= GIGA_URL ?>"<?= $delete ? ' data-download-delete' : ' data-download-detach' ?><?= $visible ? '' : ' hidden' ?>>
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action" value="prepare-removal">
+                        <input type="hidden" name="section" value="downloads">
+                        <input type="hidden" name="kind" value="<?= h($kind) ?>">
+                        <input type="hidden" name="target" value="<?= h($card['id']) ?>">
+                        <button class="quiet<?= $delete ? ' danger' : '' ?>"<?= $visible ? '' : ' disabled' ?>><?= h($label) ?></button>
+                    </form>
+                <?php endforeach; ?>
+            </div>
+        </article>
+    <?php endforeach; ?>
+    <?php if (!$torrents && $showEmpty): ?><p class="empty">В Transmission пока нет раздач.</p><?php endif; ?>
+    <?php
+    return (string) ob_get_clean();
+}
+
+$pageNonce = GIGA_URL === GIGA_FAMILY_URL
+    ? base64_encode(random_bytes(18)) : '';
 ini_set('display_errors', '0');
 header('Content-Type: text/html; charset=utf-8');
 header('Cache-Control: no-store');
 header('Referrer-Policy: no-referrer');
 header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: " .
-    "https://image.tmdb.org; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    "https://image.tmdb.org; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" .
+    ($pageNonce === '' ? '' : "; script-src 'nonce-$pageNonce'; connect-src 'self'"));
 header('X-Content-Type-Options: nosniff');
 
 $familyEntry = GIGA_URL === GIGA_FAMILY_URL;
+$native = GIGA_NATIVE;
+if ($native) {
+    require_once __DIR__ . '/giga-native.php';
+}
 if (!$familyEntry && empty($_SERVER['REMOTE_USER']) && empty($_SERVER['PHP_AUTH_USER'])) {
     http_response_code(403);
     exit('Войдите в домашнюю панель ruTorrent.');
@@ -1252,6 +1394,9 @@ $section = field($_GET, 'section');
 if (!isset($sections[$section])) {
     $section = 'search';
 }
+$downloadsFormat = field($_GET, 'fragment');
+$downloadsFragment = $familyEntry && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' &&
+    $section === 'downloads' && in_array($downloadsFormat, ['1', 'stats'], true);
 $hits = $episodes = $torrents = $videos = [];
 $notice = $error = $captcha = '';
 $showLogin = $showRtLogin = $showTransmission = $showFileSelection = false;
@@ -1264,9 +1409,27 @@ $stage = 'открытие страницы';
 try {
     $isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
     $action = $isPost ? field($_POST, 'action') : '';
+    if ($native) {
+        if (!$isPost && ($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
+            header('Allow: GET, POST');
+            nativeReply('error', ['message' => 'Используйте GET или POST.'], 405);
+        }
+        if ($isPost && !in_array($action, [
+            'family-pair-request', 'family-pair-claim', 'family-logout',
+            'catalog-download', 'catalog-download-whole', 'download-files', 'prepare-removal', 'confirm-removal',
+        ], true)) {
+            throw new RuntimeException('Неизвестное действие.');
+        }
+        $nativeReadAction = field($_GET, 'action') ?: 'session';
+    }
+    $catalogSheet = $familyEntry && $isPost && ($native || ($_SERVER['HTTP_X_GIGA_CATALOG_SHEET'] ?? '') === '1') &&
+        in_array($action, ['catalog-download', 'catalog-download-whole', 'download-files'], true);
     if ($familyEntry && $action === 'family-pair-request') {
         verifyFamilyLoginToken();
-        familyPairRequest();
+        $pair = familyPairRequest();
+        if ($native) {
+            nativePairRequired($pair);
+        }
         header('Location: ' . GIGA_URL, true, 303);
         exit;
     }
@@ -1278,19 +1441,23 @@ try {
         startGigaSession('');
         $gigaSession['family_access'] = true;
         $gigaSession['family_device'] = true;
-        gigaCookie('gigafamily_login', '', time() - 3600);
+        gigaCookie(GIGA_FAMILY_LOGIN_COOKIE, '', time() - 3600);
+        if ($native) {
+            nativeReply('ready');
+        }
         header('Location: ' . GIGA_URL, true, 303);
         exit;
     }
     $id = currentGigaSessionId();
-    $asset = field($_GET, 'asset');
+    $asset = $native ? '' : field($_GET, 'asset');
     $devicePresented = $familyEntry && familyDevicePresented();
-    if (!$familyEntry || $id !== '' || ($devicePresented && familyDeviceValid())) {
+    $validDevice = $devicePresented && familyDeviceValid();
+    if (!$familyEntry || $id !== '' || $validDevice) {
         startGigaSession($id, $action !== 'family-logout');
     }
     if ($familyEntry) {
-        if ($devicePresented || !empty($gigaSession['family_device'])) {
-            if ($devicePresented && familyDeviceValid()) {
+        if ($native || $devicePresented || !empty($gigaSession['family_device'])) {
+            if ($validDevice) {
                 $gigaSession['family_access'] = true;
                 $gigaSession['family_device'] = true;
             } else {
@@ -1313,10 +1480,28 @@ try {
         exit;
     }
     if ($showFamilyLogin) {
+        if ($native) {
+            nativePairRequired(familyPairStatus(), !$isPost && $nativeReadAction === 'session' ? 200 : 401);
+        }
         throw new FamilyLoginRequired();
     }
     if ($familyEntry && isset($gigaSession['transmission'])) {
         unset($gigaSession['transmission'], $gigaSession['transmission_id']);
+    }
+    if ($native && !$isPost) {
+        nativeRead($nativeReadAction, $query, $mediaType, $mediaId, $releaseSort, $releaseDirection);
+    }
+    if ($downloadsFragment) {
+        $stage = 'чтение списка Transmission';
+        $downloads = transmissionTorrents();
+        header('X-Giga-Downloads: 1');
+        if ($downloadsFormat === 'stats') {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['torrents' => array_map('downloadCard', $downloads)], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+        } else {
+            echo renderDownloadList($downloads);
+        }
+        exit;
     }
     if ($isPost) {
         if (!hash_equals($gigaSession['csrf'], field($_POST, 'csrf'))) {
@@ -1341,6 +1526,9 @@ try {
             forgetFamilyDevice();
             $gigaSession = [];
             gigaCookie(gigaSessionCookie(), '', time() - 3600);
+            if ($native) {
+                nativePairRequired();
+            }
             header('Location: ' . GIGA_URL, true, 303);
             exit;
         }
@@ -1431,7 +1619,7 @@ try {
                     throw new RuntimeException('В выбранной раздаче нет видеофайлов.');
                 }
                 $fileCount = count($files);
-                if (count($videoFiles) > 1) {
+                if (count($videoFiles) > 1 || ($catalogSheet && $mediaType === 'tv')) {
                     clearTorrentPreview($gigaSession['release_picker'] ?? null);
                     $picker = [
                         'ticket' => bin2hex(random_bytes(16)), 'expires' => time() + 900,
@@ -1539,6 +1727,9 @@ try {
                 $selected = array_keys($videoFiles);
             }
         } elseif ($action === 'download-files') {
+            if ($native && ($picker['source'] ?? '') !== 'catalog') {
+                throw new RuntimeException('Откройте список эпизодов заново.');
+            }
             $preview = $picker['preview'] ?? null;
             if ($preview === null || !hash_equals($preview['nonce'], field($_POST, 'preview'))) {
                 throw new RuntimeException('Список файлов устарел. Откройте выбранное качество ещё раз.');
@@ -1563,6 +1754,12 @@ try {
                 'section' => $section,
                 'expires' => time() + 300,
             ];
+            if ($native) {
+                $removal = $gigaSession['removal'];
+                nativeReply('confirm-removal', [
+                    'ticket' => $removal['ticket'], 'kind' => $kind, 'name' => $removal['value'][2],
+                ]);
+            }
             $extra['confirm'] = '1';
         } elseif ($action === 'confirm-removal') {
             $stage = 'удаление выбранного элемента';
@@ -1574,6 +1771,9 @@ try {
             $section = $request['section'];
             unset($gigaSession['removal']);
             $notice = finishRemoval($request['value']);
+            if ($native) {
+                nativeReply('removed', ['message' => $notice]);
+            }
         } else {
             throw new RuntimeException('Неизвестное действие.');
         }
@@ -1582,7 +1782,8 @@ try {
                 throw new TransmissionLoginRequired();
             }
             $stage = 'добавление в Transmission';
-            $notice = queueOnGiga($torrent, $selected, $fileCount, $magnet)
+            $queued = queueOnGiga($torrent, $selected, $fileCount, $magnet);
+            $notice = $queued
                 ? 'Добавлено в Transmission' . ($quality === '' ? '' : ' · ' . $quality) .
                     ($selected === [] ? '.' : ' · Выбрано файлов ' . count($selected) . '.')
                 : 'Раздача уже есть в списке Transmission.';
@@ -1590,6 +1791,23 @@ try {
             unset($gigaSession['release_picker']);
             $picker = null;
             $section = 'downloads';
+            if ($native) {
+                nativeReply($queued ? 'queued' : 'already-added');
+            }
+            if ($catalogSheet) {
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['status' => $queued ? 'queued' : 'already-added']);
+                exit;
+            }
+        }
+        if ($native) {
+            if ($wholeRelease !== null) {
+                nativeReply('confirm-whole');
+            }
+            if ($showFileSelection && isset($picker['preview'])) {
+                nativeSelection($picker);
+            }
+            throw new RuntimeException('Не удалось подготовить загрузку.');
         }
         if ($wholeRelease === null) {
             if ($picker !== null) {
@@ -1720,6 +1938,13 @@ try {
         $exception->getLine()
     ), LOCK_EX);
     $error = 'Сбой на этапе «' . $stage . '».';
+}
+if ($native) {
+    nativeReply('error', ['message' => $error ?: 'Не удалось выполнить запрос к кинотеатру.'], 400);
+}
+if ($downloadsFragment) {
+    http_response_code($showFamilyLogin ? 401 : 503);
+    exit;
 }
 if ($showLogin) {
     try {
@@ -1861,7 +2086,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
 }
 @media(max-width:360px){main{padding-left:max(14px,env(safe-area-inset-left));padding-right:max(14px,env(safe-area-inset-right))}button,.button{padding-inline:9px}.row{gap:8px}}
 <?php readfile(__DIR__ . '/giga-cinema-ui.css'); ?>
-.catalog-search > input[type="search"],
+.catalog-search > .cinema-search-field,
 .catalog-search > button,
 .catalog-search::before,
 .catalog-search::after {
@@ -1973,7 +2198,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
 <?php if (!$showFamilyLogin): ?>
 <nav class="tabs" aria-label="Разделы">
     <?php foreach ($sections as $key => $label): ?>
-        <a href="<?= h(GIGA_URL . '?' . http_build_query(['section' => $key])) ?>"<?= $key === $section ? ' aria-current="page"' : '' ?>><?= h($label) ?></a>
+        <a href="<?= h(GIGA_URL . '?' . http_build_query(['section' => $key])) ?>"<?= $key === $section ? ' aria-current="page"' : '' ?><?= $key === 'search' ? ' data-cinema-search-tab' : '' ?>><?= h($label) ?></a>
     <?php endforeach; ?>
 </nav>
 <?php endif; ?>
@@ -2016,9 +2241,11 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
     <p class="secondary">Войдите под пользователем Netcraze с правом «BitTorrent-клиент».</p>
     <label>Пользователь Netcraze <input name="user" autocomplete="username" required></label>
     <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
-    <label class="check"><input type="checkbox" name="move_incomplete" value="1" checked>
-        Хранить незавершённые загрузки Transmission в папке Incoming. Готовые видео из этой страницы попадут в Movies/download.
-    </label>
+    <?php if (GIGA_MOVIES !== GIGA_MEDIA_LINK): ?>
+        <label class="check"><input type="checkbox" name="move_incomplete" value="1" checked>
+            Хранить незавершённые загрузки Transmission в папке Incoming.
+        </label>
+    <?php endif; ?>
     <button>Подключить</button>
     <?php if ($picker !== null): ?><a href="<?= h($backToSearch) ?>">К результатам</a><?php endif; ?>
 </form>
@@ -2061,12 +2288,19 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
         </div>
     </form>
 <?php elseif ($confirmation !== null): ?>
-    <?php [$kind, , $name] = $confirmation['value']; ?>
+    <?php
+    [$kind, , $name] = $confirmation['value'];
+    $removeLabel = match ($kind) {
+        'torrent' => 'Убрать из списка',
+        'torrent-data' => 'Удалить загрузку',
+        default => 'Удалить с диска',
+    };
+    ?>
     <section class="confirm-box">
-        <h2><?= $kind === 'torrent' ? 'Убрать раздачу из Transmission?' : 'Удалить с диска?' ?></h2>
+        <h2><?= h($removeLabel) ?>?</h2>
         <p><strong><?= h($name) ?></strong></p>
         <p class="secondary"><?= $kind === 'torrent' ? 'Видео останется на диске.' :
-            ($kind === 'file' ? 'Будет удалён этот видеофайл.' : 'Будут удалены раздача и все её локальные файлы.') ?></p>
+            ($kind === 'file' ? 'Будет удалён этот видеофайл.' : 'Загрузка будет удалена из Transmission вместе со всеми её файлами на диске, включая недокачанные.') ?></p>
         <div class="actions">
             <a class="button quiet" href="<?= h(GIGA_URL . '?section=' . $section) ?>">Отмена</a>
             <form method="post" action="<?= GIGA_URL ?>">
@@ -2074,41 +2308,108 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
                 <input type="hidden" name="action" value="confirm-removal">
                 <input type="hidden" name="section" value="<?= h($section) ?>">
                 <input type="hidden" name="ticket" value="<?= h($confirmation['ticket']) ?>">
-                <button class="<?= $kind === 'torrent' ? '' : 'confirm' ?>"><?= $kind === 'torrent' ? 'Убрать раздачу' : 'Удалить с диска' ?></button>
+                <button class="<?= $kind === 'torrent' ? '' : 'confirm' ?>"><?= h($removeLabel) ?></button>
             </form>
         </div>
     </section>
 <?php elseif ($section === 'downloads'): ?>
     <div class="toolbar"><h2>Загрузки</h2><a href="<?= GIGA_URL ?>?section=downloads">Обновить</a></div>
-    <?php foreach ($torrents as $torrent): ?>
-        <?php $progress = min(100, (int) floor((float) ($torrent['percentDone'] ?? 0) * 100)); ?>
-        <?php $state = $progress >= 100 ? 'Готово' : match ((int) ($torrent['status'] ?? 0)) {
-            3 => 'В очереди', 4 => 'Скачивается', 1, 2 => 'Проверяется', default => 'Приостановлено'
-        }; ?>
-        <article class="job">
-            <strong><?= h((string) ($torrent['name'] ?? 'Раздача')) ?></strong>
-            <span class="secondary"><?= h($state . ' · ' . $progress . '% · ' . readableBytes((int) ($torrent['sizeWhenDone'] ?? $torrent['totalSize'] ?? 0))) ?></span>
-            <?php if ($progress < 100): ?><progress value="<?= $progress ?>" max="100" aria-label="Ход загрузки"></progress><?php endif; ?>
-            <div class="actions">
-                <?php $actions = ['torrent' => 'Убрать раздачу']; ?>
-                <?php if (torrentDataCanBeDeleted($torrent)): $actions['torrent-data'] = 'Удалить с диска'; endif; ?>
-                <?php foreach ($actions as $kind => $label): ?>
-                    <form method="post" action="<?= GIGA_URL ?>">
-                        <?= csrfField() ?>
-                        <input type="hidden" name="action" value="prepare-removal">
-                        <input type="hidden" name="section" value="downloads">
-                        <input type="hidden" name="kind" value="<?= h($kind) ?>">
-                        <input type="hidden" name="target" value="<?= h((string) ($torrent['hashString'] ?? '')) ?>">
-                        <button class="quiet<?= $kind === 'torrent-data' ? ' danger' : '' ?>"><?= h($label) ?></button>
-                    </form>
-                <?php endforeach; ?>
-            </div>
-        </article>
-    <?php endforeach; ?>
-    <?php if (!$torrents && !$error): ?><p class="empty">В Transmission пока нет раздач.</p><?php endif; ?>
+    <div id="download-list"><?= renderDownloadList($torrents, $error === '') ?></div>
+    <?php if ($familyEntry): ?>
+    <script nonce="<?= h($pageNonce) ?>">
+    (() => {
+        const list = document.getElementById('download-list');
+        const url = new URL(location.pathname, location.origin);
+        url.searchParams.set('section', 'downloads');
+        url.searchParams.set('fragment', 'stats');
+        let timer;
+        let pending = false;
+        let stopped = false;
+        let lastTouch = -Infinity;
+        function schedule(delay, force = false) {
+            clearTimeout(timer);
+            if (!stopped && !document.hidden && (force || list.querySelector('[data-active-download]'))) {
+                timer = setTimeout(refresh, delay);
+            }
+        }
+
+        function updateRow(row, torrent) {
+            row.dataset.downloadState = torrent.state;
+            row.toggleAttribute('data-active-download', torrent.active);
+            for (const key of ['name', 'label', 'percent', 'speed', 'left', 'eta', 'size']) {
+                const element = row.querySelector(`[data-download-${key}]`);
+                const value = key === 'size' ? ' · ' + torrent.size : torrent[key];
+                if (element.textContent !== value) element.textContent = value;
+            }
+            row.querySelector('[data-download-size]').hidden = torrent.size === '—';
+            const metrics = row.querySelector('[data-download-metrics]');
+            metrics.hidden = torrent.state === 'done';
+            const progress = metrics.querySelector('[role="progressbar"]');
+            progress.setAttribute('aria-valuenow', torrent.progress);
+            progress.firstElementChild.style.width = `${torrent.progress}%`;
+            const deletion = row.querySelector('[data-download-delete]');
+            deletion.hidden = !torrent.canDelete;
+            deletion.querySelector('button').disabled = !torrent.canDelete;
+            const detach = row.querySelector('[data-download-detach]');
+            detach.hidden = torrent.canDelete && torrent.state !== 'done';
+            detach.querySelector('button').disabled = detach.hidden;
+        }
+
+        async function fetchList(endpoint) {
+            const response = await fetch(endpoint, {cache: 'no-store', credentials: 'same-origin'});
+            if (response.status === 401) stopped = true;
+            if (!response.ok || response.headers.get('X-Giga-Downloads') !== '1') {
+                throw new Error('Downloads unavailable');
+            }
+            return response;
+        }
+
+        async function refresh() {
+            if (document.hidden || pending) return;
+            pending = true;
+            let delay = 2000;
+            let changed = false;
+            try {
+                const response = await fetchList(url);
+                const {torrents} = await response.json();
+                if (document.hidden) return;
+                const rows = [...list.querySelectorAll('[data-download-id]')];
+                changed = rows.length !== torrents.length ||
+                    rows.some((row, i) => row.dataset.downloadId !== torrents[i].id);
+                if (!changed) {
+                    rows.forEach((row, i) => updateRow(row, torrents[i]));
+                    return;
+                }
+                const canReplace = () => !document.hidden && !list.contains(document.activeElement) &&
+                    performance.now() - lastTouch > 600;
+                if (canReplace()) {
+                    const markupUrl = new URL(url);
+                    markupUrl.searchParams.set('fragment', '1');
+                    const html = await (await fetchList(markupUrl)).text();
+                    if (canReplace()) {
+                        list.innerHTML = html;
+                        changed = false;
+                    }
+                }
+            } catch {
+                delay = 15000;
+            } finally {
+                pending = false;
+                schedule(delay, changed);
+            }
+        }
+
+        list.addEventListener('pointerdown', () => { lastTouch = performance.now(); });
+        list.addEventListener('pointerup', () => { lastTouch = performance.now(); });
+        document.addEventListener('visibilitychange', () => schedule(0, true));
+        window.addEventListener('pageshow', event => { if (event.persisted) schedule(0, true); });
+        schedule(2000);
+    })();
+    </script>
+    <?php endif; ?>
 <?php elseif ($section === 'files'): ?>
     <h2>Файлы на диске</h2>
-    <p class="secondary">Видео в Movies/download. Если файл входит в раздачу, удалите его через «Загрузки».</p>
+    <p class="secondary">Если видео входит в раздачу, удалите его через «Загрузки».</p>
     <?php foreach ($videos as [$relative, $size]): ?>
         <div class="row">
             <div class="file-info">
@@ -2128,8 +2429,11 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
     <?php if (!$videos && !$error): ?><p class="empty">В этой папке пока нет видео.</p><?php endif; ?>
 <?php else: ?>
 <form class="search catalog-search" method="get" action="<?= GIGA_URL ?>" role="search">
-    <input type="search" name="q" value="<?= h($query) ?>" placeholder="Название фильма или сериала"
-           aria-label="Название фильма или сериала" required>
+    <div class="cinema-search-field">
+        <input type="search" name="q" value="<?= h($query) ?>" placeholder="Название фильма или сериала"
+               aria-label="Название фильма или сериала" required>
+        <button type="button" class="cinema-search-clear" aria-label="Очистить поиск" hidden><span aria-hidden="true">×</span></button>
+    </div>
     <button>Найти</button>
 </form>
 <?php if ($mediaId !== ''): ?>
@@ -2142,7 +2446,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
             $catalogTitle['original_title'] !== $catalogTitle['title'] ? $catalogTitle['original_title'] : '',
         ];
         ?>
-        <section class="detail-card catalog-detail" aria-labelledby="catalog-title">
+        <section class="detail-card catalog-detail" aria-labelledby="catalog-title" data-cinema-detail>
             <div class="tracker-card-body">
                 <?php if ($catalogTitle['poster'] !== ''): ?>
                     <img class="tracker-poster" src="<?= h($catalogTitle['poster']) ?>" alt=""
@@ -2157,7 +2461,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
                 </div>
             </div>
         </section>
-        <section class="catalog-releases" aria-labelledby="catalog-releases">
+        <section class="catalog-releases" aria-labelledby="catalog-releases" data-cinema-detail>
             <h2 id="catalog-releases">Раздачи</h2>
             <?php if ($wholeRelease !== null): ?>
                 <form class="detail-card" method="post" action="<?= GIGA_URL ?>">
@@ -2212,7 +2516,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
                                     <span class="secondary"><?= h(implode(' · ', array_filter($facts))) ?></span>
                                 <?php endif; ?>
                             </div>
-                            <form method="post" action="<?= GIGA_URL ?>">
+                            <form method="post" action="<?= GIGA_URL ?>" data-cinema-release>
                                 <?= csrfField() ?>
                                 <input type="hidden" name="action" value="catalog-download">
                                 <input type="hidden" name="q" value="<?= h($query) ?>">
@@ -2221,7 +2525,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
                                 <input type="hidden" name="sort" value="<?= h($releaseSort) ?>">
                                 <input type="hidden" name="dir" value="<?= h($releaseDirection) ?>">
                                 <input type="hidden" name="target" value="<?= h((string) $release['id']) ?>">
-                                <button aria-label="<?= h('Скачать «' . $release['title'] . '»') ?>">Скачать</button>
+                                <button aria-label="<?= h(($mediaType === 'tv' ? 'Открыть раздачу «' : 'Скачать «') . $release['title'] . '»') ?>"><?= $mediaType === 'tv' ? 'Открыть' : 'Скачать' ?></button>
                             </form>
                         </li>
                     <?php endforeach; ?>
@@ -2232,7 +2536,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
         </section>
     <?php endif; ?>
 <?php elseif ($catalogHits !== []): ?>
-    <section class="catalog-results" aria-label="Результаты поиска">
+    <section class="cinema-poster-grid" aria-label="Результаты поиска">
         <?php foreach ($catalogHits as $item): ?>
             <?php
             $itemUrl = GIGA_URL . '?' . http_build_query([
@@ -2243,26 +2547,22 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
             $meta = [
                 $item['type'] === 'tv' ? 'Сериал' : 'Фильм',
                 (string) $item['year'],
-                $item['original_title'] !== $item['title'] ? $item['original_title'] : '',
             ];
             ?>
-            <article class="row result">
-                <div class="film">
+            <a class="cinema-poster-card" href="<?= h($itemUrl) ?>"
+               aria-label="<?= h('Раздачи для «' . $item['title'] . '»') ?>">
+                <span class="cinema-poster-art" aria-hidden="true">
                     <?php if ($item['poster'] !== ''): ?>
-                        <img class="release-poster" src="<?= h($item['poster']) ?>" alt=""
+                        <img src="<?= h($item['poster']) ?>" alt=""
                              width="144" height="216" loading="lazy" decoding="async">
+                    <?php else: ?>
+                        <span><?= h(mb_substr($item['title'], 0, 1)) ?></span>
                     <?php endif; ?>
-                    <div>
-                        <h2 class="catalog-result-title"><?= h($item['title']) ?></h2>
-                        <span class="secondary metadata"><?= h(implode(' · ', array_filter($meta))) ?></span>
-                        <?php if ($item['synopsis'] !== ''): ?>
-                            <p class="secondary catalog-result-description"><?= h($item['synopsis']) ?></p>
-                        <?php endif; ?>
-                    </div>
-                </div>
-                <a class="button" href="<?= h($itemUrl) ?>"
-                   aria-label="<?= h('Раздачи для «' . $item['title'] . '»') ?>">Раздачи</a>
-            </article>
+                </span>
+                <span class="cinema-poster-title"><?= h($item['title']) ?></span>
+                <span class="cinema-poster-meta"><?= h(implode(' · ', array_filter($meta))) ?></span>
+                <span class="cinema-card-status" role="status" hidden></span>
+            </a>
         <?php endforeach; ?>
     </section>
 <?php elseif ($query !== '' && $error === '' && !$showPicker): ?>
@@ -2299,7 +2599,7 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
                    autofocus><?= $showFileSelection && !$trackerPicker ? 'К качеству' : 'Отмена' ?></a>
             </div>
             <?php if ($error !== ''): ?><p class="error" role="alert"><?= h($error) ?></p><?php endif; ?>
-            <form method="post" action="<?= GIGA_URL ?>">
+            <form method="post" action="<?= GIGA_URL ?>"<?= ($picker['source'] ?? '') === 'catalog' && $showFileSelection ? ' data-cinema-episodes' : '' ?>>
                 <?= csrfField() ?>
                 <input type="hidden" name="action" value="<?= $showFileSelection ? 'download-files' : 'choose-release' ?>">
                 <input type="hidden" name="pick" value="<?= h($picker['ticket']) ?>">
@@ -2343,5 +2643,22 @@ footer{margin-top:28px;font-size:14px}:focus-visible{outline:2px solid var(--acc
             </form>
         </section>
     </div>
+<?php endif; ?>
+<?php if ($familyEntry && !$showFamilyLogin && is_file(__DIR__ . '/giga-catalog-sheet.js')): ?>
+    <?php if ($catalogHits !== [] && $mediaId === ''): ?>
+    <dialog class="cinema-sheet" aria-labelledby="cinema-sheet-title">
+        <div class="cinema-sheet-frame">
+            <div class="cinema-sheet-handle" aria-hidden="true"></div>
+            <header class="cinema-sheet-head">
+                <h2 id="cinema-sheet-title">Раздачи</h2>
+                <button type="button" class="quiet cinema-sheet-close" aria-label="Закрыть панель">Закрыть</button>
+            </header>
+            <div class="cinema-sheet-body">
+                <div class="cinema-sheet-content"></div>
+            </div>
+        </div>
+    </dialog>
+    <?php endif; ?>
+    <script nonce="<?= h($pageNonce) ?>"><?php readfile(__DIR__ . '/giga-catalog-sheet.js'); ?></script>
 <?php endif; ?>
 </html>

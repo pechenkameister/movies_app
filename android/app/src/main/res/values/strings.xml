@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Фильмы семьи Печеневых</string>
+    <string name="app_name">Кинотеатр Печеневых</string>
     <string name="offline_heading">Нет связи с роутером</string>
     <string name="offline_text">Подключитесь к домашнему Wi‑Fi Netcraze и попробуйте снова.</string>
     <string name="retry">Повторить</string>

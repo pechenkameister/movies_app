@@ -1,2 +1,7 @@
 /.tooling/
 /dist/
+/.gradle/
+/.kotlin/
+**/build/
+/local.properties
+/.idea/

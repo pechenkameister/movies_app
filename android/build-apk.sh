@@ -49,6 +49,15 @@ cleanup() {
 }
 
 trap cleanup EXIT
+# Android rejects a lower versionCode over the native release. This optional
+# build uses the previous UI with a higher update code and the same signer.
+if [[ "${1:-}" == "--rollback" ]]; then
+    apk="$android_dir/dist/giga-family-web-return.apk"
+    [[ -s "$tooling_dir/signing/family-movies.p12" ]] || die 'Restore the original key first.'
+    sed 's/android:versionCode="2"/android:versionCode="4"/;s/android:versionName="1.1"/android:versionName="2.0-web-return"/' \
+        "$manifest" > "$build_dir/AndroidManifest.xml"
+    manifest="$build_dir/AndroidManifest.xml"
+fi
 trap 'exit 130' INT
 trap 'exit 143' TERM
 

@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+umask 077
+app=/opt/etc/giga-android/gateway
+pidfile=/opt/var/run/giga-android.pid
+running() {
+    [ -s "$pidfile" ] || return 1
+    pid=$(cat "$pidfile")
+    case "$pid" in ''|*[!0-9]*) return 1;; esac
+    [ -r "/proc/$pid/status" ] && [ "$(tr '\000' '\n' < "/proc/$pid/cmdline" | head -n 1)" = "$app" ] &&
+        grep -q '^Uid:[[:space:]]*49183[[:space:]]' "/proc/$pid/status"
+}
+start() {
+    if running; then return; fi
+    ulimit -c 0
+    GOMAXPROCS=1 GOMEMLIMIT=24MiB "$app" </dev/null >/dev/null 2>&1 &
+    echo "$!" > "$pidfile"
+    sleep 1
+    running
+}
+stop() {
+    if running; then
+        kill -TERM "$pid"
+        sleep 1
+        if running; then return 1; fi
+    fi
+    if [ -f "$pidfile" ]; then unlink "$pidfile"; fi
+}
+case "${1:-}" in
+    start|check) start ;;
+    stop|kill) stop ;;
+    restart|reconfigure) stop; start ;;
+    status) running ;;
+    *) exit 2 ;;
+esac

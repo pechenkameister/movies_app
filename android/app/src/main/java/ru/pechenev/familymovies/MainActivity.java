@@ -26,6 +26,7 @@ import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -38,6 +39,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
+
+import java.io.ByteArrayInputStream;
+import java.util.Collections;
 
 public final class MainActivity extends Activity {
     private static final String HOME = "http://192.168.1.1:81/giga-family.php";
@@ -112,11 +116,22 @@ public final class MainActivity extends Activity {
         WebSettings settings = page.getSettings();
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        settings.setJavaScriptEnabled(false);
+        settings.setJavaScriptEnabled(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         CookieManager.getInstance().setAcceptCookie(true);
 
         page.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                if (isFamilyPage(url) || (!request.isForMainFrame() && isCinemaImage(url))) {
+                    return null;
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
+                        Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri url = request.getUrl();
@@ -131,10 +146,13 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                if (isFamilyPage(Uri.parse(url))) {
-                    lastUrl = url;
-                    showBrowser();
+                if (!isFamilyPage(Uri.parse(url))) {
+                    view.stopLoading();
+                    showOfflinePanel();
+                    return;
                 }
+                lastUrl = url;
+                showBrowser();
             }
 
             @Override
@@ -254,8 +272,22 @@ public final class MainActivity extends Activity {
     }
 
     private static boolean isFamilyPage(Uri url) {
+        return isGigaOrigin(url) && "/giga-family.php".equals(url.getEncodedPath());
+    }
+
+    private static boolean isGigaOrigin(Uri url) {
         return "http".equals(url.getScheme()) && "192.168.1.1".equals(url.getHost())
-                && url.getPort() == 81 && url.getUserInfo() == null && "/giga-family.php".equals(url.getPath());
+                && url.getPort() == 81 && url.getUserInfo() == null;
+    }
+
+    private static boolean isCinemaImage(Uri url) {
+        if (isGigaOrigin(url)) {
+            return "/giga-family-icon.png".equals(url.getEncodedPath());
+        }
+        String path = url.getEncodedPath();
+        return "https".equals(url.getScheme()) && "image.tmdb.org".equals(url.getHost())
+                && url.getUserInfo() == null && (url.getPort() == -1 || url.getPort() == 443)
+                && path != null && path.startsWith("/t/p/");
     }
 
     private static boolean isLostFilm(Uri url) {

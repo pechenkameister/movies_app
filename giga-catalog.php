@@ -165,8 +165,11 @@ function catalogTmdbItem(array $row, string $type): ?array
         ? CATALOG_TMDB_IMAGES . '/t/p/w500' . $path
         : '';
 
+    $rating = $row['vote_average'] ?? 0;
     return [
         'id' => (string) $rawId,
+        'rating' => is_numeric($rating) && $rating > 0 && $rating <= 10
+            ? number_format((float) $rating, 1, ',', '') : '',
         'type' => $type,
         'title' => $title,
         'original_title' => $original,
