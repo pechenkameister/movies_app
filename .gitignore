@@ -1,0 +1,24 @@
+# Private router configuration, Android signing files and local credentials.
+.env
+.env.*
+giga-catalog.json
+giga-known-hosts
+known_hosts
+*.key
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pkcs12
+*.password
+password.txt
+id_rsa
+id_ed25519
+*.apk
+*.aab
+*.log
+*.bak
+*.dump
+.DS_Store
+__pycache__/
+.tooling/

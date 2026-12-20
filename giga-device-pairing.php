@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-const GIGA_FAMILY_PAIR_COOKIE = 'gigafamily_pair';
+define('GIGA_FAMILY_PAIR_COOKIE', defined('GIGA_NATIVE') && GIGA_NATIVE ? 'giganative_pair' : 'gigafamily_pair');
 const GIGA_FAMILY_PAIR_STATE = '/tmp/giga-family-pairing';
 const GIGA_FAMILY_PAIR_UID = 0;
 const GIGA_FAMILY_PAIR_TTL = 600;
@@ -61,7 +61,7 @@ function withFamilyPairLock(callable $action, bool $create = false): mixed
 
 function familyPairPath(string $token): string
 {
-    return GIGA_FAMILY_PAIR_STATE . '/' . hash('sha256', $token);
+    return GIGA_FAMILY_PAIR_STATE . (GIGA_FAMILY_PAIR_COOKIE === 'giganative_pair' ? '/android-' : '/') . hash('sha256', $token);
 }
 
 function familyPairCookiePath(): string
@@ -116,7 +116,7 @@ function familyPairRecords(): array
     $records = [];
     $now = time();
     foreach (@glob(GIGA_FAMILY_PAIR_STATE . '/*', GLOB_NOSORT) ?: [] as $path) {
-        if (preg_match('/\A[a-f0-9]{64}\z/', basename($path)) !== 1) {
+        if (preg_match('/\A(?:android-)?[a-f0-9]{64}\z/', basename($path)) !== 1) {
             continue;
         }
         $record = readFamilyPairRecord($path);
@@ -211,18 +211,29 @@ function familyPairAdmin(): bool
         (!function_exists('posix_geteuid') || posix_geteuid() === GIGA_FAMILY_PAIR_UID);
 }
 
-function familyPairPending(): array
+// The shared lock and code uniqueness span both clients. Approval and inspection
+// default to the legacy web client, so existing iPhone commands remain scoped.
+function familyPairScoped(string $type): array
 {
-    return familyPairAdmin() ? (withFamilyPairLock(static fn (): array => array_values(familyPairRecords())) ?? []) : [];
+    if (!in_array($type, ['android', 'web'], true)) {
+        return [];
+    }
+    return array_filter(familyPairRecords(), static fn (string $path): bool =>
+        str_starts_with(basename($path), 'android-') === ($type === 'android'), ARRAY_FILTER_USE_KEY);
 }
 
-function familyPairApprove(string $code): bool
+function familyPairPending(string $type = 'web'): array
+{
+    return familyPairAdmin() ? (withFamilyPairLock(static fn (): array => array_values(familyPairScoped($type))) ?? []) : [];
+}
+
+function familyPairApprove(string $code, string $type = 'web'): bool
 {
     if (!familyPairAdmin() || preg_match('/\A[0-9]{6}\z/', $code) !== 1) {
         return false;
     }
-    return withFamilyPairLock(static function () use ($code): bool {
-        foreach (familyPairRecords() as $path => $record) {
+    return withFamilyPairLock(static function () use ($code, $type): bool {
+        foreach (familyPairScoped($type) as $path => $record) {
             if (!hash_equals($record['code'], $code)) {
                 continue;
             }
