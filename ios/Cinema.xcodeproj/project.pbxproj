@@ -1,0 +1,348 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		06ED8E309617A276C8459F41 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51AA8B532CE7CC9CADF707D3 /* Models.swift */; };
+		1AFA4CAE7EE6FE8678EBDCB6 /* RouterPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41418687B16E2E9CC12BACBF /* RouterPolicy.swift */; };
+		5D3079D3AFDBEA9DD05616ED /* CinemaModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3037AB1D9047E3E27A40AC19 /* CinemaModel.swift */; };
+		5ED2A7E3CD44D522DE89430D /* giga_router.der in Resources */ = {isa = PBXBuildFile; fileRef = EDAA95FBE30F6FD79BF729AD /* giga_router.der */; };
+		75C3EB2C99671749E5A66E28 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C7237CCC2B36F02603F68D3B /* Assets.xcassets */; };
+		AD41E5F8A3AA361215B983D4 /* LibraryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EEE94F582125CAF44DB8582 /* LibraryViews.swift */; };
+		AE123A4D59461DA258CD32DB /* CatalogViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 980BEBEF5134DF1321F26AAA /* CatalogViews.swift */; };
+		B7D0C5A70E598EF8B7790AF5 /* CinemaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156909A91234912C051B63A8 /* CinemaApp.swift */; };
+		C696F90BA0CD1E8742715931 /* GigaClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B70BEB6DAFECE206FDF38EF8 /* GigaClient.swift */; };
+		E350432168AD32345F0F328B /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 38D892832B384F3292CEAFF0 /* PrivacyInfo.xcprivacy */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		156909A91234912C051B63A8 /* CinemaApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CinemaApp.swift; sourceTree = "<group>"; };
+		2EEE94F582125CAF44DB8582 /* LibraryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryViews.swift; sourceTree = "<group>"; };
+		3037AB1D9047E3E27A40AC19 /* CinemaModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CinemaModel.swift; sourceTree = "<group>"; };
+		38D892832B384F3292CEAFF0 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		41418687B16E2E9CC12BACBF /* RouterPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouterPolicy.swift; sourceTree = "<group>"; };
+		51AA8B532CE7CC9CADF707D3 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		980BEBEF5134DF1321F26AAA /* CatalogViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogViews.swift; sourceTree = "<group>"; };
+		B70BEB6DAFECE206FDF38EF8 /* GigaClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GigaClient.swift; sourceTree = "<group>"; };
+		C7237CCC2B36F02603F68D3B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		E94966236921CC6C34C05081 /* Cinema.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Cinema.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EDAA95FBE30F6FD79BF729AD /* giga_router.der */ = {isa = PBXFileReference; path = giga_router.der; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		4130B066D1F903B654A15128 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E94966236921CC6C34C05081 /* Cinema.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		8EB7BC8A0925AD442ABC181F /* Local */ = {
+			isa = PBXGroup;
+			children = (
+				EDAA95FBE30F6FD79BF729AD /* giga_router.der */,
+				41418687B16E2E9CC12BACBF /* RouterPolicy.swift */,
+			);
+			path = Local;
+			sourceTree = "<group>";
+		};
+		920232A2223141FF5BE81F94 /* Cinema */ = {
+			isa = PBXGroup;
+			children = (
+				C7237CCC2B36F02603F68D3B /* Assets.xcassets */,
+				980BEBEF5134DF1321F26AAA /* CatalogViews.swift */,
+				156909A91234912C051B63A8 /* CinemaApp.swift */,
+				3037AB1D9047E3E27A40AC19 /* CinemaModel.swift */,
+				B70BEB6DAFECE206FDF38EF8 /* GigaClient.swift */,
+				2EEE94F582125CAF44DB8582 /* LibraryViews.swift */,
+				51AA8B532CE7CC9CADF707D3 /* Models.swift */,
+				38D892832B384F3292CEAFF0 /* PrivacyInfo.xcprivacy */,
+			);
+			path = Cinema;
+			sourceTree = "<group>";
+		};
+		C93AEDD79E8308C1170C8ADF = {
+			isa = PBXGroup;
+			children = (
+				920232A2223141FF5BE81F94 /* Cinema */,
+				8EB7BC8A0925AD442ABC181F /* Local */,
+				4130B066D1F903B654A15128 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		896EA45066AC4318412AC95D /* Cinema */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D5C1A2D679A46BC38584060A /* Build configuration list for PBXNativeTarget "Cinema" */;
+			buildPhases = (
+				8D3E623D25EE588E9F85B8A4 /* Sources */,
+				63D765D0B4D9279AE4EAD057 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Cinema;
+			packageProductDependencies = (
+			);
+			productName = Cinema;
+			productReference = E94966236921CC6C34C05081 /* Cinema.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		CB65C5AAD396F27F893A18CE /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					896EA45066AC4318412AC95D = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 9C5E538AEE7267778CD62D55 /* Build configuration list for PBXProject "Cinema" */;
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				ru,
+			);
+			mainGroup = C93AEDD79E8308C1170C8ADF;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 4130B066D1F903B654A15128 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				896EA45066AC4318412AC95D /* Cinema */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		63D765D0B4D9279AE4EAD057 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				75C3EB2C99671749E5A66E28 /* Assets.xcassets in Resources */,
+				E350432168AD32345F0F328B /* PrivacyInfo.xcprivacy in Resources */,
+				5ED2A7E3CD44D522DE89430D /* giga_router.der in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		8D3E623D25EE588E9F85B8A4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AE123A4D59461DA258CD32DB /* CatalogViews.swift in Sources */,
+				B7D0C5A70E598EF8B7790AF5 /* CinemaApp.swift in Sources */,
+				5D3079D3AFDBEA9DD05616ED /* CinemaModel.swift in Sources */,
+				C696F90BA0CD1E8742715931 /* GigaClient.swift in Sources */,
+				AD41E5F8A3AA361215B983D4 /* LibraryViews.swift in Sources */,
+				06ED8E309617A276C8459F41 /* Models.swift in Sources */,
+				1AFA4CAE7EE6FE8678EBDCB6 /* RouterPolicy.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0DCA55B8FB0C0D78BDBAF3B6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		23839E11365CE05AE234F6D2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ru.pechenev.familymovies;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		C14CAC07E0CA81D8FC9F137F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ru.pechenev.familymovies;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		E136CF6F84298BBF6E953666 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		9C5E538AEE7267778CD62D55 /* Build configuration list for PBXProject "Cinema" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0DCA55B8FB0C0D78BDBAF3B6 /* Debug */,
+				E136CF6F84298BBF6E953666 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D5C1A2D679A46BC38584060A /* Build configuration list for PBXNativeTarget "Cinema" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C14CAC07E0CA81D8FC9F137F /* Debug */,
+				23839E11365CE05AE234F6D2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = CB65C5AAD396F27F893A18CE /* Project object */;
+}

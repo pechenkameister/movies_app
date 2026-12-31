@@ -71,7 +71,9 @@ class Guard(unittest.TestCase):
 
     def test_private_paths_and_binary_containers(self):
         for name in ['config.p12','password.txt','.env.production','giga-catalog.json',
-                     'release.apk','private.key','android/.tooling/signing/example']:
+                     'release.apk','private.key','android/.tooling/signing/example',
+                     'ios/Local/RouterPolicy.swift','ios/.build/session.txt','ios/prod.ipa',
+                     'ios/Cinema.xcodeproj/xcuserdata/user.data','ios/embedded.mobileprovision']:
             path = self.root / name
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(b'Not a real secret')
@@ -82,7 +84,7 @@ class Guard(unittest.TestCase):
         self.check('.githooks/pre-commit',blocked=True)
 
     def test_redaction_and_safe_certificate(self):
-        for data in ['-----BEGIN ' + 'PRIVATE KEY-----','gh'+'p_' + 'A'*36,
+        for data in ['DEVELOPMENT_TEAM = ' + 'A' * 10 + ';','-----BEGIN ' + 'PRIVATE KEY-----','gh'+'p_' + 'A'*36,
                      'https://user:' + SENTINEL + '@test.invalid','password=' + SENTINEL]:
             self.source.write_text(data)
             self.check(sys.executable,SCRIPT,'files',self.source.name,blocked=True)
