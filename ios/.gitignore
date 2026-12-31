@@ -1,0 +1,14 @@
+.build/
+Local/
+xcuserdata/
+*.xcuserstate
+*.ipa
+*.xcarchive
+*.mobileprovision
+*.provisionprofile
+*.der
+*.cer
+*.pem
+*.xcresult/
+*.xcconfig
+DerivedData/

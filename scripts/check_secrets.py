@@ -13,11 +13,13 @@ import sys
 
 MAX_BYTES = 8 * 1024 * 1024
 PRIVATE = re.compile(
-    r'(?:^|/)(?:\.tooling|\.ssh|\.git|signing|\.gradle|\.kotlin|\.idea|android/dist)(?:/|$)'
+    r'(?:^|/)(?:\.tooling|\.ssh|\.git|signing|\.gradle|\.kotlin|\.idea|android/dist|ios/Local|ios/\.build|xcuserdata|[^/]+\.xcarchive|[^/]+\.xcresult)(?:/|$)'
     r'|(?:^|/)(?:\.env(?:\..*)?|giga-catalog\.json|(?:giga-)?known[_-]hosts|local\.properties|'
     r'password\.txt|(?:credentials|secrets?)(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc)$'
-    r'|\.(?:apk|aab|p12|pfx|pkcs12|key|pem\.key|jks|keystore|password|log|bak|dump|sqlite3?|db)$', re.I)
+    r'|\.(?:ipa|mobileprovision|provisionprofile|xcuserstate|apk|aab|p12|pfx|pkcs12|key|pem\.key|jks|keystore|password|log|bak|dump|sqlite3?|db)$', re.I)
 RULES = {
+    'Apple team identifier': rb'(?im)^\s*(?:DEVELOPMENT_TEAM|DevelopmentTeam)\s*=\s*"?[A-Z0-9]{10}\b',
+
     'private key': rb'-----BEGIN (?:[A-Z0-9 -]* )?PRIVATE KEY(?: BLOCK)?-----',
     'API token': rb'(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|AIza[\w-]{35}|'
                  rb'(?:AKIA|ASIA)[A-Z0-9]{16}|sk-[\w-]{32,}|glpat-[\w-]{16,}|xox[baprs]-[\w-]{16,})',
